@@ -390,9 +390,9 @@ function renderLinuxTargets() {
         <button type="button" class="btn" data-linux-test="${i}">Test SSH connection</button>
         <span class="muted small ssh-test-result" data-linux-test-result="${i}"></span>
       </div>
-      <label>Private key path <input data-linux="privateKeyPath" value="${escapeHtml(t.privateKeyPath || "")}" placeholder="C:\\Users\\ops\\.ssh\\id_ed25519" /></label>
-      <label>Or paste private key
-        <textarea data-linux="privateKeyInline" rows="2" placeholder="Paste an OpenSSH or PEM private key">${escapeHtml(t.privateKeyInline || "")}</textarea>
+      <label>Private key path (OpenSSH, PEM, or PuTTY .ppk) <input data-linux="privateKeyPath" value="${escapeHtml(t.privateKeyPath || "")}" placeholder="C:\\Users\\ops\\.ssh\\id_ed25519 or key.ppk" /></label>
+      <label>Or paste private key (OpenSSH, PEM, or PuTTY .ppk v2/v3)
+        <textarea data-linux="privateKeyInline" rows="2" placeholder="Paste an OpenSSH, PEM, or PuTTY .ppk (v2/v3) private key">${escapeHtml(t.privateKeyInline || "")}</textarea>
       </label>
       <label>Key passphrase <input data-linux="passphrase" type="password" value="${escapeHtml(t.passphrase || "")}" /></label>
       <div class="row">

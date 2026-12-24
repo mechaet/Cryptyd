@@ -389,6 +389,13 @@ func loadSSHSigner(target store.LinuxSSHTarget) (ssh.Signer, error) {
 	default:
 		return nil, fmt.Errorf("an SSH private key path or inline key is required")
 	}
+	if looksLikePPK(pemBytes) {
+		signer, err := ParsePPK(pemBytes, target.Passphrase)
+		if err != nil {
+			return nil, err
+		}
+		return signer, nil
+	}
 	if target.Passphrase != "" {
 		signer, err := ssh.ParsePrivateKeyWithPassphrase(pemBytes, []byte(target.Passphrase))
 		if err != nil {
