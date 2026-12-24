@@ -3,5 +3,6 @@
 /data/
 *.exe
 *.syso
+!cmd/cryptyd/rsrc_windows_amd64.syso
 .idea/
 .vscode/

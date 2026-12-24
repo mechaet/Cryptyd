@@ -1,5 +1,9 @@
 # Cryptyd
 
+<p align="center">
+  <img src="assets/cryptyd-logo.png" alt="Cryptyd logo" width="160" height="160" />
+</p>
+
 Cryptyd is a Let's Encrypt ACME v2 client for Windows. It runs as a native Windows Service, answers HTTP-01 challenges, completes DNS-01 challenges through the Cloudflare API, and includes a desktop GUI for certificate management.
 
 ## Features
