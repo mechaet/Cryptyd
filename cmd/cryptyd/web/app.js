@@ -3,9 +3,45 @@ const state = {
   view: "dashboard",
   editing: null,
   certs: [],
+  postproc: defaultPostProcessing(),
+  iisDraft: null,
+  rdsDraft: null,
+  discoveredSites: [],
 };
 
 if (state.token) localStorage.setItem("cryptyd.token", state.token);
+
+function defaultIIS() {
+  return {
+    enabled: false,
+    sites: [],
+    bindIp: "*",
+    port: 443,
+    hostnameMode: "auto",
+    hostnames: [],
+    requireSni: true,
+    createBinding: true,
+    store: "My",
+  };
+}
+
+function defaultRDS() {
+  return {
+    enabled: false,
+    rdGateway: true,
+    rdWebAccess: true,
+    connectionBroker: "",
+    rdRedirector: false,
+    rdPublishing: false,
+    restartTsgateway: true,
+  };
+}
+
+function defaultPostProcessing() {
+  return { iis: defaultIIS(), rds: defaultRDS() };
+}
+
+function clone(v) { return JSON.parse(JSON.stringify(v)); }
 
 function applyTheme(theme) {
   const resolved = theme === "system"
@@ -47,7 +83,7 @@ function showView(name) {
 }
 
 function fmtDate(v) {
-  if (!v || v.startsWith("0001")) return "—";
+  if (!v || String(v).startsWith("0001")) return "—";
   return new Date(v).toLocaleString();
 }
 
@@ -55,6 +91,22 @@ function countdown(cert) {
   if (!cert.notAfter || cert.notAfter.startsWith("0001")) return "—";
   const days = cert.daysRemaining;
   return `${new Date(cert.notAfter).toLocaleDateString()} · ${days}d`;
+}
+
+function workflowBadges(cert) {
+  const pp = cert.postProcessing || {};
+  const badges = [];
+  if (pp.iis?.enabled) badges.push(badge("IIS", pp.iis.lastStatus));
+  if (pp.rds?.enabled) {
+    if (pp.rds.rdWebAccess !== false) badges.push(badge("RD Web", pp.rds.lastStatus));
+    if (pp.rds.rdGateway !== false) badges.push(badge("RD Gateway", pp.rds.lastStatus));
+  }
+  return badges.length ? `<div class="pp-badges">${badges.join("")}</div>` : "";
+}
+
+function badge(label, status) {
+  const cls = status === "success" ? "ok" : (status === "failed" ? "bad" : "");
+  return `<span class="pp-badge ${cls}">${escapeHtml(label)}</span>`;
 }
 
 async function refreshDashboard() {
@@ -70,7 +122,7 @@ async function refreshDashboard() {
   ].map(([k, v]) => `<div class="stat"><div class="k">${k}</div><div class="v">${v}</div></div>`).join("");
   $("cert-rows").innerHTML = state.certs.map(c => `
     <tr>
-      <td><strong>${escapeHtml(c.name)}</strong><div class="muted small">${(c.hostnames || []).map(escapeHtml).join(", ")}</div></td>
+      <td><strong>${escapeHtml(c.name)}</strong><div class="muted small">${(c.hostnames || []).map(escapeHtml).join(", ")}</div>${workflowBadges(c)}</td>
       <td>${escapeHtml(c.challenge)}</td>
       <td>${escapeHtml(c.environment)}</td>
       <td>${countdown(c)}</td>
@@ -84,6 +136,40 @@ async function refreshDashboard() {
         <button data-act="delete" data-id="${c.id}">Delete</button>
       </td>
     </tr>`).join("") || `<tr><td colspan="7" class="muted">No certificates yet. Add one to get started.</td></tr>`;
+}
+
+function loadPostProcessing(cert) {
+  const src = cert?.postProcessing || {};
+  state.postproc = {
+    iis: Object.assign(defaultIIS(), src.iis || {}, { enabled: !!src.iis?.enabled }),
+    rds: Object.assign(defaultRDS(), src.rds || {}, { enabled: !!src.rds?.enabled }),
+  };
+  if (src.iis?.requireSni === undefined) state.postproc.iis.requireSni = state.postproc.iis.hostnameMode !== "blank";
+  if (src.iis?.createBinding === undefined) state.postproc.iis.createBinding = true;
+  $("pp-iis-enabled").checked = !!state.postproc.iis.enabled;
+  $("pp-rds-enabled").checked = !!state.postproc.rds.enabled;
+  renderPostProcessingSummary();
+}
+
+function renderPostProcessingSummary() {
+  $("pp-iis-summary").textContent = state.postproc.iis.enabled ? iisSummary(state.postproc.iis) : "Disabled";
+  $("pp-rds-summary").textContent = state.postproc.rds.enabled ? rdsSummary(state.postproc.rds) : "Disabled";
+}
+
+function iisSummary(iis) {
+  const sites = (iis.sites || []).join(", ") || "no sites selected";
+  const host = iis.hostnameMode === "blank" ? "default hostname" : (iis.hostnameMode === "specific" ? ((iis.hostnames || []).join(", ") || "specific hostnames") : "SAN auto-match");
+  return `${sites} · ${iis.bindIp || "*"}:${iis.port || 443} · ${host}`;
+}
+
+function rdsSummary(rds) {
+  const roles = [];
+  if (rds.rdGateway !== false) roles.push("RD Gateway");
+  if (rds.rdWebAccess !== false) roles.push("RD Web Access");
+  if (rds.rdRedirector) roles.push("Redirector");
+  if (rds.rdPublishing) roles.push("Publishing");
+  const broker = rds.connectionBroker ? ` · broker ${rds.connectionBroker}` : "";
+  return (roles.join(", ") || "no roles selected") + broker;
 }
 
 function openModal(cert) {
@@ -100,6 +186,7 @@ function openModal(cert) {
   $("cert-store").checked = cert ? !!cert.installStore : true;
   $("cert-export").value = cert?.exportDir || "";
   $("cert-hook").value = cert?.hook || "";
+  loadPostProcessing(cert);
   updateChallengeUI();
   $("modal").classList.remove("hidden");
 }
@@ -114,6 +201,8 @@ function updateChallengeUI() {
 
 async function saveCert() {
   const challengeSel = $("cert-challenge").value;
+  state.postproc.iis.enabled = $("pp-iis-enabled").checked;
+  state.postproc.rds.enabled = $("pp-rds-enabled").checked;
   const body = {
     name: $("cert-name").value,
     hostnamesRaw: $("cert-hosts").value,
@@ -126,6 +215,7 @@ async function saveCert() {
     installStore: $("cert-store").checked,
     exportDir: $("cert-export").value,
     hook: $("cert-hook").value,
+    postProcessing: state.postproc,
   };
   if (state.editing) {
     await api("/api/certificates/" + state.editing.id, { method: "PUT", body: JSON.stringify(body) });
@@ -134,6 +224,93 @@ async function saveCert() {
   }
   $("modal").classList.add("hidden");
   await refreshDashboard();
+}
+
+async function openIISPanel() {
+  state.iisDraft = clone(state.postproc.iis);
+  $("iis-bind-ip").value = state.iisDraft.bindIp || "*";
+  $("iis-port").value = state.iisDraft.port || 443;
+  $("iis-host-mode").value = state.iisDraft.hostnameMode || "auto";
+  $("iis-hosts").value = (state.iisDraft.hostnames || []).join(", ");
+  $("iis-sni").checked = state.iisDraft.requireSni !== false;
+  $("iis-create").checked = state.iisDraft.createBinding !== false;
+  $("iis-store").value = state.iisDraft.store || "My";
+  $("iis-hosts-wrap").classList.toggle("hidden", $("iis-host-mode").value !== "specific");
+  $("iis-panel").classList.remove("hidden");
+  $("iis-discover-status").textContent = "Discovering local IIS websites…";
+  try {
+    const res = await api("/api/discovery/iis-sites");
+    state.discoveredSites = res.sites || [];
+    $("iis-discover-status").textContent = res.message || (res.available ? "Select one or more IIS websites." : "IIS discovery is unavailable. Type a site name manually.");
+  } catch (err) {
+    state.discoveredSites = [];
+    $("iis-discover-status").textContent = err.message + " You can still type a site name manually.";
+  }
+  renderIISSites();
+}
+
+function renderIISSites() {
+  const selected = new Set((state.iisDraft?.sites || []).map(s => s.toLowerCase()));
+  const names = [];
+  const seen = new Set();
+  for (const site of state.discoveredSites) {
+    names.push(site);
+    seen.add(site.name.toLowerCase());
+  }
+  for (const name of state.iisDraft?.sites || []) {
+    if (!seen.has(name.toLowerCase())) names.push({ name, state: "Manual", bindings: [] });
+  }
+  $("iis-site-list").innerHTML = names.map(site => {
+    const https = (site.bindings || []).map(b => b.bindingInformation).filter(Boolean).join(", ");
+    return `<label class="site-item"><span class="check"><input type="checkbox" data-site="${escapeHtml(site.name)}" ${selected.has(site.name.toLowerCase()) ? "checked" : ""} /> ${escapeHtml(site.name)}</span><span class="muted small">${escapeHtml(site.state || "")}${https ? " · " + escapeHtml(https) : ""}</span></label>`;
+  }).join("") || `<div class="muted">No IIS websites discovered. Add a site name below.</div>`;
+}
+
+function collectIISSites() {
+  return Array.from($("iis-site-list").querySelectorAll("input[data-site]:checked")).map(el => el.dataset.site);
+}
+
+function saveIISPanel() {
+  state.postproc.iis = {
+    enabled: true,
+    sites: collectIISSites(),
+    bindIp: $("iis-bind-ip").value.trim() || "*",
+    port: Number($("iis-port").value) || 443,
+    hostnameMode: $("iis-host-mode").value,
+    hostnames: $("iis-hosts").value.split(/[\s,;]+/).map(s => s.trim()).filter(Boolean),
+    requireSni: $("iis-sni").checked,
+    createBinding: $("iis-create").checked,
+    store: $("iis-store").value,
+  };
+  $("pp-iis-enabled").checked = true;
+  $("iis-panel").classList.add("hidden");
+  renderPostProcessingSummary();
+}
+
+function openRDSPanel() {
+  state.rdsDraft = clone(state.postproc.rds);
+  $("rds-gateway").checked = state.rdsDraft.rdGateway !== false;
+  $("rds-web").checked = state.rdsDraft.rdWebAccess !== false;
+  $("rds-broker").value = state.rdsDraft.connectionBroker || "";
+  $("rds-redirector").checked = !!state.rdsDraft.rdRedirector;
+  $("rds-publishing").checked = !!state.rdsDraft.rdPublishing;
+  $("rds-restart").checked = state.rdsDraft.restartTsgateway !== false;
+  $("rds-panel").classList.remove("hidden");
+}
+
+function saveRDSPanel() {
+  state.postproc.rds = {
+    enabled: true,
+    rdGateway: $("rds-gateway").checked,
+    rdWebAccess: $("rds-web").checked,
+    connectionBroker: $("rds-broker").value.trim(),
+    rdRedirector: $("rds-redirector").checked,
+    rdPublishing: $("rds-publishing").checked,
+    restartTsgateway: $("rds-restart").checked,
+  };
+  $("pp-rds-enabled").checked = true;
+  $("rds-panel").classList.add("hidden");
+  renderPostProcessingSummary();
 }
 
 async function loadSettings() {
@@ -192,7 +369,16 @@ async function loadActivity() {
   ).join("") || `<div class="muted">No orders yet.</div>`;
 }
 
+function workflowDetail(title, wf) {
+  if (!wf?.enabled) return `<p>${escapeHtml(title)}: disabled</p>`;
+  const status = wf.lastStatus || "not run yet";
+  const when = wf.lastAt ? fmtDate(wf.lastAt) : "—";
+  const err = wf.lastError ? `<div class="muted small">${escapeHtml(wf.lastError)}</div>` : "";
+  return `<p>${escapeHtml(title)}: ${escapeHtml(status)} · ${when}${err}</p>`;
+}
+
 function showDetails(cert) {
+  const pp = cert.postProcessing || {};
   $("details-body").innerHTML = `
     <p><strong>${escapeHtml(cert.name)}</strong></p>
     <p class="muted">${(cert.hostnames || []).join(", ")}</p>
@@ -201,7 +387,10 @@ function showDetails(cert) {
     <p>ARI CertID: ${escapeHtml(cert.ariCertId || "—")}</p>
     <p>ARI window: ${fmtDate(cert.ariWindowStart)} → ${fmtDate(cert.ariWindowEnd)}</p>
     <p>Scheduled renewal: ${fmtDate(cert.scheduledRenewal)}</p>
+    ${workflowDetail("IIS Website", pp.iis)}
+    ${workflowDetail("RD Web & RD Gateway", pp.rds)}
     <div class="row wrap">
+      <button class="btn primary" id="details-deploy" data-id="${cert.id}">Run post-processing</button>
       <a class="btn" href="/api/certificates/${cert.id}/export?file=fullchain.pem&token=${encodeURIComponent(state.token)}">fullchain.pem</a>
       <a class="btn" href="/api/certificates/${cert.id}/export?file=cert.pem&token=${encodeURIComponent(state.token)}">cert.pem</a>
       <a class="btn" href="/api/certificates/${cert.id}/export?file=privkey.pem&token=${encodeURIComponent(state.token)}">privkey.pem</a>
@@ -209,6 +398,17 @@ function showDetails(cert) {
       <a class="btn" href="/api/certificates/${cert.id}/export?file=cert.pfx&token=${encodeURIComponent(state.token)}">cert.pfx</a>
     </div>`;
   $("details").classList.remove("hidden");
+  $("details-deploy")?.addEventListener("click", async () => {
+    try {
+      await api(`/api/certificates/${cert.id}/deploy`, { method: "POST" });
+      await refreshDashboard();
+      const updated = state.certs.find(c => c.id === cert.id);
+      if (updated) showDetails(updated);
+    } catch (err) {
+      alert(err.message);
+      await refreshDashboard();
+    }
+  });
 }
 
 function escapeHtml(s) {
@@ -227,6 +427,38 @@ $("modal-save").addEventListener("click", () => saveCert().catch(err => alert(er
 $("details-close").addEventListener("click", () => $("details").classList.add("hidden"));
 $("cert-hosts").addEventListener("input", updateChallengeUI);
 $("cert-challenge").addEventListener("change", updateChallengeUI);
+$("pp-iis-enabled").addEventListener("change", () => {
+  state.postproc.iis.enabled = $("pp-iis-enabled").checked;
+  renderPostProcessingSummary();
+});
+$("pp-rds-enabled").addEventListener("change", () => {
+  state.postproc.rds.enabled = $("pp-rds-enabled").checked;
+  if (state.postproc.rds.enabled) {
+    if (state.postproc.rds.rdGateway === undefined) state.postproc.rds.rdGateway = true;
+    if (state.postproc.rds.rdWebAccess === undefined) state.postproc.rds.rdWebAccess = true;
+  }
+  renderPostProcessingSummary();
+});
+$("pp-iis-configure").addEventListener("click", () => openIISPanel().catch(err => alert(err.message)));
+$("pp-rds-configure").addEventListener("click", openRDSPanel);
+$("iis-panel-close").addEventListener("click", () => $("iis-panel").classList.add("hidden"));
+$("iis-panel-cancel").addEventListener("click", () => $("iis-panel").classList.add("hidden"));
+$("iis-panel-save").addEventListener("click", saveIISPanel);
+$("iis-host-mode").addEventListener("change", () => {
+  $("iis-hosts-wrap").classList.toggle("hidden", $("iis-host-mode").value !== "specific");
+  if ($("iis-host-mode").value === "blank") $("iis-sni").checked = false;
+  else if (!$("iis-sni").checked) $("iis-sni").checked = true;
+});
+$("iis-site-add").addEventListener("click", () => {
+  const name = $("iis-site-manual").value.trim();
+  if (!name) return;
+  state.iisDraft.sites = Array.from(new Set([...(state.iisDraft.sites || []), name]));
+  $("iis-site-manual").value = "";
+  renderIISSites();
+});
+$("rds-panel-close").addEventListener("click", () => $("rds-panel").classList.add("hidden"));
+$("rds-panel-cancel").addEventListener("click", () => $("rds-panel").classList.add("hidden"));
+$("rds-panel-save").addEventListener("click", saveRDSPanel);
 $("btn-save-settings").addEventListener("click", () => saveSettings().catch(err => alert(err.message)));
 $("btn-cf-test").addEventListener("click", async () => {
   try {

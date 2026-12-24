@@ -31,6 +31,7 @@ type Engine struct {
 	DNSResolver    dns01.Resolver
 	SkipDNSWait    bool
 	HTTPClientWait time.Duration
+	Runner         deploy.Runner
 
 	mu      sync.Mutex
 	running map[string]bool
@@ -391,19 +392,108 @@ func (e *Engine) issueOnce(ctx context.Context, cert *store.Certificate, cfg con
 	cert.NextARICheck = time.Now().UTC()
 	_ = e.Store.PutCert(cert)
 
-	if cert.InstallStore {
-		name := "Cryptyd: " + strings.Join(cert.Hostnames, ", ")
-		if err := deploy.InstallWindowsStore(art.PFXPath, art.PFXPassword, name); err != nil {
-			e.Log.Cert(cert.ID, "warn", "certificate store install: %v", err)
-		}
-	}
-	if strings.TrimSpace(cert.Hook) != "" {
-		e.runHook(cert, exportDir)
+	if err := e.applyPostProcessing(ctx, cert, art, exportDir); err != nil {
+		e.Log.Cert(cert.ID, "error", "post-processing completed with errors: %v", err)
 	}
 	_ = e.Store.AddHistory(store.History{CertID: cert.ID, Action: actionName(renewal), Status: "success", Detail: "certificate issued", OrderURL: order.URL})
 	e.Log.Cert(cert.ID, "info", "issued certificate expiring %s", cert.NotAfter.Format(time.RFC3339))
 	e.refreshARI(cert)
 	return nil
+}
+
+func (e *Engine) Deploy(ctx context.Context, certID string) (deploy.PipelineResult, error) {
+	e.mu.Lock()
+	if e.running[certID] {
+		e.mu.Unlock()
+		return deploy.PipelineResult{}, fmt.Errorf("certificate operation already in progress")
+	}
+	e.running[certID] = true
+	e.mu.Unlock()
+	defer func() {
+		e.mu.Lock()
+		delete(e.running, certID)
+		e.mu.Unlock()
+	}()
+
+	cert, ok := e.Store.GetCert(certID)
+	if !ok {
+		return deploy.PipelineResult{}, fmt.Errorf("certificate %s not found", certID)
+	}
+	art, exportDir, err := e.loadIssuedArtifacts(cert)
+	if err != nil {
+		return deploy.PipelineResult{}, err
+	}
+	if err := e.applyPostProcessing(ctx, cert, art, exportDir); err != nil {
+		updated, _ := e.Store.GetCert(certID)
+		result := pipelineResultFromCert(updated)
+		return result, err
+	}
+	updated, _ := e.Store.GetCert(certID)
+	return pipelineResultFromCert(updated), nil
+}
+
+func (e *Engine) applyPostProcessing(ctx context.Context, cert *store.Certificate, art *deploy.Artifacts, exportDir string) error {
+	name := "Cryptyd: " + strings.Join(cert.Hostnames, ", ")
+	cfg, result := deploy.RunPostProcessing(ctx, e.Runner, e.Log, deploy.PipelineInput{
+		CertID:       cert.ID,
+		Hostnames:    cert.Hostnames,
+		FriendlyName: name,
+		InstallStore: cert.InstallStore,
+		Artifacts:    art,
+		Config:       cert.PostProcessing,
+	})
+	cert.PostProcessing = cfg
+	if result.Failed {
+		cert.LastError = deploy.PipelineError(result).Error()
+	} else if cert.Status == "active" {
+		cert.LastError = ""
+	}
+	_ = e.Store.PutCert(cert)
+	if strings.TrimSpace(cert.Hook) != "" {
+		e.runHook(cert, exportDir)
+	}
+	return deploy.PipelineError(result)
+}
+
+func (e *Engine) loadIssuedArtifacts(cert *store.Certificate) (*deploy.Artifacts, string, error) {
+	dirs := []string{e.Store.CertDir(cert.ID)}
+	if cert.ExportDir != "" {
+		dirs = append(dirs, cert.ExportDir)
+	}
+	var lastErr error
+	for _, dir := range dirs {
+		art, err := deploy.LoadArtifacts(dir)
+		if err == nil {
+			return art, dir, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("certificate has not been issued yet")
+	}
+	return nil, "", lastErr
+}
+
+func pipelineResultFromCert(cert *store.Certificate) deploy.PipelineResult {
+	result := deploy.PipelineResult{}
+	if cert == nil {
+		return result
+	}
+	if cert.PostProcessing.IIS.Enabled || cert.PostProcessing.IIS.LastStatus != "" {
+		item := deploy.WorkflowResult{Name: "iis", Status: cert.PostProcessing.IIS.LastStatus, Error: cert.PostProcessing.IIS.LastError}
+		result.Results = append(result.Results, item)
+		if item.Status == "failed" {
+			result.Failed = true
+		}
+	}
+	if cert.PostProcessing.RDS.Enabled || cert.PostProcessing.RDS.LastStatus != "" {
+		item := deploy.WorkflowResult{Name: "rds", Status: cert.PostProcessing.RDS.LastStatus, Error: cert.PostProcessing.RDS.LastError}
+		result.Results = append(result.Results, item)
+		if item.Status == "failed" {
+			result.Failed = true
+		}
+	}
+	return result
 }
 
 func (e *Engine) Revoke(ctx context.Context, certID string, reason int) error {

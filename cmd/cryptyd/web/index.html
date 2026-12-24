@@ -225,6 +225,22 @@
         <label class="check"><input type="checkbox" id="cert-store" checked /> Install into Windows Certificate Store (LocalMachine\My)</label>
         <label>PEM / PFX export directory <input id="cert-export" placeholder="C:\ProgramData\Cryptyd\certs\..." /></label>
         <label>Post-renewal hook <input id="cert-hook" placeholder="C:\scripts\reload-iis.ps1" /></label>
+        <div class="pp-section">
+          <div class="pp-head">
+            <h3>Post-processing</h3>
+            <p class="muted small">Optional workflows that run after issuance or renewal. Both can be enabled together.</p>
+          </div>
+          <div class="pp-row">
+            <label class="check"><input type="checkbox" id="pp-iis-enabled" /> IIS Website</label>
+            <div class="pp-summary muted small" id="pp-iis-summary">Not configured</div>
+            <button type="button" class="btn" id="pp-iis-configure">Configure</button>
+          </div>
+          <div class="pp-row">
+            <label class="check"><input type="checkbox" id="pp-rds-enabled" /> RD Web &amp; RD Gateway</label>
+            <div class="pp-summary muted small" id="pp-rds-summary">Not configured</div>
+            <button type="button" class="btn" id="pp-rds-configure">Configure</button>
+          </div>
+        </div>
       </div>
       <div class="modal-foot">
         <button class="btn" id="modal-cancel">Cancel</button>
@@ -240,6 +256,72 @@
         <button class="icon-btn" id="details-close">✕</button>
       </div>
       <div class="modal-body" id="details-body"></div>
+    </div>
+  </div>
+
+  <div id="iis-panel" class="modal hidden nested">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h2>IIS Website</h2>
+        <button class="icon-btn" id="iis-panel-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted small" id="iis-discover-status">Discovering local IIS websites…</p>
+        <div id="iis-site-list" class="site-list"></div>
+        <div class="row">
+          <label>Add site name manually <input id="iis-site-manual" placeholder="Default Web Site" /></label>
+          <button type="button" class="btn" id="iis-site-add">Add</button>
+        </div>
+        <div class="row">
+          <label>Binding IP <input id="iis-bind-ip" placeholder="*" /></label>
+          <label>Port <input id="iis-port" type="number" value="443" /></label>
+        </div>
+        <label>Hostname / SNI mode
+          <select id="iis-host-mode">
+            <option value="auto">Auto-match certificate SANs</option>
+            <option value="specific">Specific hostname(s)</option>
+            <option value="blank">Blank / default hostname</option>
+          </select>
+        </label>
+        <label id="iis-hosts-wrap" class="hidden">Specific hostnames
+          <textarea id="iis-hosts" rows="2" placeholder="www.example.com, example.com"></textarea>
+        </label>
+        <label class="check"><input type="checkbox" id="iis-sni" checked /> Require SNI (SslFlags=1)</label>
+        <label class="check"><input type="checkbox" id="iis-create" checked /> Create HTTPS binding if it does not already exist</label>
+        <label>Certificate store
+          <select id="iis-store">
+            <option value="My">LocalMachine\My</option>
+            <option value="WebHosting">LocalMachine\WebHosting</option>
+          </select>
+        </label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="iis-panel-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="iis-panel-save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="rds-panel" class="modal hidden nested">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h2>RD Web &amp; RD Gateway</h2>
+        <button class="icon-btn" id="rds-panel-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="check"><input type="checkbox" id="rds-gateway" checked /> Remote Desktop Gateway (RD Gateway)</label>
+        <label class="check"><input type="checkbox" id="rds-web" checked /> RD Web Access</label>
+        <label>RD Connection Broker FQDN
+          <input id="rds-broker" placeholder="Blank uses the local machine FQDN" />
+        </label>
+        <label class="check"><input type="checkbox" id="rds-redirector" /> RD Connection Broker — Redirector</label>
+        <label class="check"><input type="checkbox" id="rds-publishing" /> RD Connection Broker — Publishing</label>
+        <label class="check"><input type="checkbox" id="rds-restart" checked /> Restart TSGateway service after update</label>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="rds-panel-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="rds-panel-save">Save</button>
+      </div>
     </div>
   </div>
 

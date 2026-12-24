@@ -14,35 +14,36 @@ import (
 )
 
 type Certificate struct {
-	ID               string    `json:"id"`
-	Name             string    `json:"name"`
-	Hostnames        []string  `json:"hostnames"`
-	Challenge        string    `json:"challenge"`
-	HTTPMode         string    `json:"httpMode"`
-	Webroot          string    `json:"webroot,omitempty"`
-	KeyAlg           string    `json:"keyAlg"`
-	Profile          string    `json:"profile"`
-	Environment      string    `json:"environment"`
-	DirectoryURL     string    `json:"directoryUrl"`
-	InstallStore     bool      `json:"installStore"`
-	ExportDir        string    `json:"exportDir"`
-	Hook             string    `json:"hook,omitempty"`
-	Status           string    `json:"status"`
-	LastError        string    `json:"lastError,omitempty"`
-	NotBefore        time.Time `json:"notBefore,omitempty"`
-	NotAfter         time.Time `json:"notAfter,omitempty"`
-	ARICertID        string    `json:"ariCertId,omitempty"`
-	ARIWindowStart   time.Time `json:"ariWindowStart,omitempty"`
-	ARIWindowEnd     time.Time `json:"ariWindowEnd,omitempty"`
-	ARIExplanation   string    `json:"ariExplanation,omitempty"`
-	NextARICheck     time.Time `json:"nextAriCheck,omitempty"`
-	ScheduledRenewal time.Time `json:"scheduledRenewal,omitempty"`
-	FailureCount     int       `json:"failureCount"`
-	NextRetry        time.Time `json:"nextRetry,omitempty"`
-	LastOrderURL     string    `json:"lastOrderUrl,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
-	UpdatedAt        time.Time `json:"updatedAt"`
-	PFXPassword      string    `json:"-"`
+	ID               string         `json:"id"`
+	Name             string         `json:"name"`
+	Hostnames        []string       `json:"hostnames"`
+	Challenge        string         `json:"challenge"`
+	HTTPMode         string         `json:"httpMode"`
+	Webroot          string         `json:"webroot,omitempty"`
+	KeyAlg           string         `json:"keyAlg"`
+	Profile          string         `json:"profile"`
+	Environment      string         `json:"environment"`
+	DirectoryURL     string         `json:"directoryUrl"`
+	InstallStore     bool           `json:"installStore"`
+	ExportDir        string         `json:"exportDir"`
+	Hook             string         `json:"hook,omitempty"`
+	PostProcessing   PostProcessing `json:"postProcessing"`
+	Status           string         `json:"status"`
+	LastError        string         `json:"lastError,omitempty"`
+	NotBefore        time.Time      `json:"notBefore,omitempty"`
+	NotAfter         time.Time      `json:"notAfter,omitempty"`
+	ARICertID        string         `json:"ariCertId,omitempty"`
+	ARIWindowStart   time.Time      `json:"ariWindowStart,omitempty"`
+	ARIWindowEnd     time.Time      `json:"ariWindowEnd,omitempty"`
+	ARIExplanation   string         `json:"ariExplanation,omitempty"`
+	NextARICheck     time.Time      `json:"nextAriCheck,omitempty"`
+	ScheduledRenewal time.Time      `json:"scheduledRenewal,omitempty"`
+	FailureCount     int            `json:"failureCount"`
+	NextRetry        time.Time      `json:"nextRetry,omitempty"`
+	LastOrderURL     string         `json:"lastOrderUrl,omitempty"`
+	CreatedAt        time.Time      `json:"createdAt"`
+	UpdatedAt        time.Time      `json:"updatedAt"`
+	PFXPassword      string         `json:"-"`
 }
 
 type History struct {
@@ -137,6 +138,7 @@ func (s *Store) PutCert(c *Certificate) error {
 	if c.CreatedAt.IsZero() {
 		c.CreatedAt = c.UpdatedAt
 	}
+	c.PostProcessing.Normalize()
 	cp := *c
 	s.certs[c.ID] = &cp
 	return s.saveLocked()
@@ -222,6 +224,7 @@ func (s *Store) load() error {
 		}
 	}
 	for _, c := range st.Certificates {
+		c.PostProcessing.Normalize()
 		s.certs[c.ID] = c
 	}
 	return nil

@@ -113,13 +113,45 @@ input, select, textarea {
   position: fixed; inset: 0; background: rgba(8, 12, 20, .45);
   display: grid; place-items: center; z-index: 20; padding: 20px;
 }
+.modal.nested { z-index: 30; background: rgba(8, 12, 20, .55); }
 .modal-card {
-  width: min(640px, 100%); background: var(--bg-elev); border: 1px solid var(--line);
+  width: min(680px, 100%); background: var(--bg-elev); border: 1px solid var(--line);
   border-radius: 18px; box-shadow: var(--shadow);
 }
+.modal-card.wide { width: min(740px, 100%); }
 .modal-head, .modal-foot { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; }
-.modal-body { padding: 0 16px 8px; }
+.modal-body { padding: 0 16px 8px; max-height: min(72vh, 680px); overflow: auto; }
 .modal-foot { justify-content: flex-end; gap: 8px; }
+.pp-section {
+  margin: 8px 0 14px; padding: 12px; border: 1px solid var(--line);
+  border-radius: 14px; background: var(--bg-muted);
+}
+.pp-head h3 { margin: 0 0 4px; font-size: 14px; color: var(--text); }
+.pp-head .small { margin-top: 0; }
+.pp-row {
+  display: grid; grid-template-columns: minmax(180px, 1.1fr) 1.4fr auto;
+  gap: 10px; align-items: center; margin-top: 10px;
+}
+.pp-row .check { margin: 0; }
+.pp-summary { margin: 0; }
+.pp-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.pp-badge {
+  display: inline-flex; padding: 2px 8px; border-radius: 999px; font-size: 11px;
+  background: var(--bg-muted); color: var(--muted); border: 1px solid var(--line);
+}
+.pp-badge.ok { color: var(--good); }
+.pp-badge.bad { color: var(--bad); }
+.site-list {
+  display: grid; gap: 8px; margin: 8px 0 12px; max-height: 180px; overflow: auto;
+}
+.site-item {
+  display: flex; flex-direction: row; justify-content: space-between; gap: 10px; align-items: center;
+  padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg);
+  margin: 0; color: var(--text);
+}
+.site-item .check { margin: 0; flex-direction: row; }
+.site-item .small { margin-top: 0; }
+h3 { margin: 0; }
 .log-list { max-height: 360px; overflow: auto; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 .log-item { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .log-item .lvl-error { color: var(--bad); }
@@ -127,4 +159,5 @@ input, select, textarea {
 @media (max-width: 900px) {
   .stats, .settings-grid { grid-template-columns: 1fr; }
   .topbar { flex-wrap: wrap; }
+  .pp-row { grid-template-columns: 1fr; }
 }

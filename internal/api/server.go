@@ -15,6 +15,7 @@ import (
 
 	"cryptyd/internal/challenge/dns01"
 	"cryptyd/internal/config"
+	"cryptyd/internal/deploy"
 	"cryptyd/internal/engine"
 	"cryptyd/internal/logging"
 	"cryptyd/internal/store"
@@ -44,6 +45,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/cloudflare/test", s.withAuth(s.handleCloudflareTest))
 	mux.HandleFunc("/api/account", s.withAuth(s.handleAccount))
 	mux.HandleFunc("/api/service", s.withAuth(s.handleService))
+	mux.HandleFunc("/api/discovery/iis-sites", s.withAuth(s.handleIISDiscovery))
 	mux.HandleFunc("/api/demo/seed", s.withAuth(s.handleDemoSeed))
 	if s.Web != nil {
 		fileServer := http.FileServer(http.FS(s.Web))
@@ -232,6 +234,13 @@ func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
 	case action == "issue" && r.Method == http.MethodPost:
 		go func() { _ = s.Engine.Issue(context.Background(), id, cert.Status == "active") }()
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+	case action == "deploy" && r.Method == http.MethodPost:
+		result, err := s.Engine.Deploy(r.Context(), id)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "result": result})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
 	case action == "revoke" && r.Method == http.MethodPost:
 		var body struct {
 			Reason int `json:"reason"`
@@ -343,6 +352,18 @@ func (s *Server) handleService(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, winsvc.Status())
 }
 
+func (s *Server) handleIISDiscovery(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	result := deploy.DiscoverIIS(r.Context(), s.Engine.Runner)
+	if s.Demo && !result.Available {
+		result = deploy.DemoIISDiscovery()
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request) {
 	if !s.Demo {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "demo mode disabled"})
@@ -353,18 +374,19 @@ func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request) {
 }
 
 type certRequest struct {
-	Name         string   `json:"name"`
-	Hostnames    []string `json:"hostnames"`
-	HostnamesRaw string   `json:"hostnamesRaw"`
-	Challenge    string   `json:"challenge"`
-	HTTPMode     string   `json:"httpMode"`
-	Webroot      string   `json:"webroot"`
-	KeyAlg       string   `json:"keyAlg"`
-	Profile      string   `json:"profile"`
-	Environment  string   `json:"environment"`
-	InstallStore bool     `json:"installStore"`
-	ExportDir    string   `json:"exportDir"`
-	Hook         string   `json:"hook"`
+	Name           string               `json:"name"`
+	Hostnames      []string             `json:"hostnames"`
+	HostnamesRaw   string               `json:"hostnamesRaw"`
+	Challenge      string               `json:"challenge"`
+	HTTPMode       string               `json:"httpMode"`
+	Webroot        string               `json:"webroot"`
+	KeyAlg         string               `json:"keyAlg"`
+	Profile        string               `json:"profile"`
+	Environment    string               `json:"environment"`
+	InstallStore   bool                 `json:"installStore"`
+	ExportDir      string               `json:"exportDir"`
+	Hook           string               `json:"hook"`
+	PostProcessing store.PostProcessing `json:"postProcessing"`
 }
 
 func (s *Server) upsert(id string, req certRequest) (*store.Certificate, error) {
@@ -424,6 +446,15 @@ func (s *Server) upsert(id string, req certRequest) (*store.Certificate, error) 
 	cert.InstallStore = req.InstallStore
 	cert.ExportDir = req.ExportDir
 	cert.Hook = req.Hook
+	prev := cert.PostProcessing
+	cert.PostProcessing = req.PostProcessing
+	cert.PostProcessing.Normalize()
+	cert.PostProcessing.IIS.LastStatus = prev.IIS.LastStatus
+	cert.PostProcessing.IIS.LastAt = prev.IIS.LastAt
+	cert.PostProcessing.IIS.LastError = prev.IIS.LastError
+	cert.PostProcessing.RDS.LastStatus = prev.RDS.LastStatus
+	cert.PostProcessing.RDS.LastAt = prev.RDS.LastAt
+	cert.PostProcessing.RDS.LastError = prev.RDS.LastError
 	if err := s.Store.PutCert(cert); err != nil {
 		return nil, err
 	}
@@ -459,7 +490,7 @@ func (s *Server) decorateOne(c *store.Certificate) map[string]any {
 		"id": c.ID, "name": c.Name, "hostnames": c.Hostnames, "challenge": c.Challenge,
 		"httpMode": c.HTTPMode, "webroot": c.Webroot, "keyAlg": c.KeyAlg, "profile": c.Profile,
 		"environment": c.Environment, "installStore": c.InstallStore, "exportDir": c.ExportDir,
-		"hook": c.Hook, "status": c.Status, "lastError": c.LastError, "notBefore": c.NotBefore,
+		"hook": c.Hook, "postProcessing": c.PostProcessing, "status": c.Status, "lastError": c.LastError, "notBefore": c.NotBefore,
 		"notAfter": c.NotAfter, "daysRemaining": days, "ariCertId": c.ARICertID,
 		"ariWindowStart": c.ARIWindowStart, "ariWindowEnd": c.ARIWindowEnd,
 		"ariExplanation": c.ARIExplanation, "ariStatus": ariStatus,
@@ -496,6 +527,19 @@ func seedDemo(st *store.Store, log *logging.Logger) {
 			ID: "demo-www", Name: "www.example.com", Hostnames: []string{"www.example.com", "example.com"},
 			Challenge: "http-01", HTTPMode: "standalone", KeyAlg: "ecdsa-p256", Profile: "classic",
 			Environment: "production", Status: "active", InstallStore: true,
+			PostProcessing: store.PostProcessing{
+				IIS: store.IISWorkflow{
+					Enabled: true, Sites: []string{"Default Web Site", "Contoso Portal"},
+					BindIP: "*", Port: 443, HostnameMode: "auto", Store: "My",
+					RequireSNI: store.BoolPtr(true), CreateBinding: store.BoolPtr(true),
+					LastStatus: "success", LastAt: now.Add(-2 * time.Hour),
+				},
+				RDS: store.RDSWorkflow{
+					Enabled: true, RDGateway: store.BoolPtr(true), RDWebAccess: store.BoolPtr(true),
+					RestartTSGateway: store.BoolPtr(true),
+					LastStatus:       "success", LastAt: now.Add(-2 * time.Hour),
+				},
+			},
 			NotBefore: now.Add(-40 * 24 * time.Hour), NotAfter: now.Add(50 * 24 * time.Hour),
 			ARICertID:      "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE",
 			ARIWindowStart: now.Add(10 * 24 * time.Hour), ARIWindowEnd: now.Add(12 * 24 * time.Hour),
@@ -505,6 +549,14 @@ func seedDemo(st *store.Store, log *logging.Logger) {
 			ID: "demo-api", Name: "api.example.com", Hostnames: []string{"api.example.com"},
 			Challenge: "dns-01", KeyAlg: "ecdsa-p384", Profile: "tlsserver",
 			Environment: "production", Status: "active",
+			PostProcessing: store.PostProcessing{
+				IIS: store.IISWorkflow{
+					Enabled: true, Sites: []string{"Default Web Site"},
+					BindIP: "*", Port: 443, HostnameMode: "specific", Hostnames: []string{"api.example.com"},
+					RequireSNI: store.BoolPtr(true), CreateBinding: store.BoolPtr(true), Store: "WebHosting",
+					LastStatus: "success", LastAt: now.Add(-6 * time.Hour),
+				},
+			},
 			NotBefore: now.Add(-30 * 24 * time.Hour), NotAfter: now.Add(15 * 24 * time.Hour),
 			ARIWindowStart: now.Add(-2 * time.Hour), ARIWindowEnd: now.Add(20 * time.Hour),
 			ScheduledRenewal: now.Add(6 * time.Hour),
@@ -519,6 +571,14 @@ func seedDemo(st *store.Store, log *logging.Logger) {
 			ID: "demo-mail", Name: "mail.example.com", Hostnames: []string{"mail.example.com"},
 			Challenge: "http-01", HTTPMode: "webroot", Webroot: `C:\inetpub\wwwroot`,
 			KeyAlg: "rsa-4096", Profile: "shortlived", Environment: "staging", Status: "active",
+			PostProcessing: store.PostProcessing{
+				RDS: store.RDSWorkflow{
+					Enabled: true, RDGateway: store.BoolPtr(true), RDWebAccess: store.BoolPtr(true),
+					ConnectionBroker: "rds.example.com", RestartTSGateway: store.BoolPtr(true),
+					LastStatus: "failed", LastAt: now.Add(-30 * time.Minute),
+					LastError: "Set-RDCertificate failed: Remote Desktop deployment is not configured on this host",
+				},
+			},
 			NotBefore: now.Add(-3 * 24 * time.Hour), NotAfter: now.Add(3 * 24 * time.Hour),
 			ScheduledRenewal: now.Add(12 * time.Hour),
 		},
