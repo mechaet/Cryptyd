@@ -5,12 +5,18 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"cryptyd/internal/engine"
 	"cryptyd/internal/logging"
 	"cryptyd/internal/store"
 )
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
 
 func TestPostProcessingAPIRoundTripAndDiscovery(t *testing.T) {
 	st, err := store.Open(t.TempDir())
@@ -38,6 +44,15 @@ func TestPostProcessingAPIRoundTripAndDiscovery(t *testing.T) {
 			"rds": map[string]any{
 				"enabled": true, "rdGateway": true, "rdWebAccess": true,
 				"connectionBroker": "rds.example.com", "restartTsgateway": true,
+			},
+			"linuxSsh": map[string]any{
+				"enabled": true,
+				"targets": []map[string]any{{
+					"host": "linux.example.com", "username": "deploy", "webServer": "apache2",
+					"privateKeyInline": "SUPER-SECRET-KEY", "passphrase": "secret-pass",
+					"certPath": "/etc/ssl/certs/example-fullchain.pem",
+					"keyPath":  "/etc/ssl/private/example-privkey.pem",
+				}},
 			},
 		},
 	}
@@ -77,6 +92,18 @@ func TestPostProcessingAPIRoundTripAndDiscovery(t *testing.T) {
 	rds, _ := pp["rds"].(map[string]any)
 	if iis["enabled"] != true || rds["connectionBroker"] != "rds.example.com" {
 		t.Fatalf("round trip mismatch: %+v", pp)
+	}
+	linux, _ := pp["linuxSsh"].(map[string]any)
+	targets, _ := linux["targets"].([]any)
+	if linux["enabled"] != true || len(targets) != 1 {
+		t.Fatalf("linux ssh config missing: %+v", linux)
+	}
+	target, _ := targets[0].(map[string]any)
+	if target["privateKeyInline"] != "********" || target["passphrase"] != "********" {
+		t.Fatalf("linux ssh secrets were not masked: %+v", target)
+	}
+	if strings.Contains(string(mustJSON(got)), "SUPER-SECRET-KEY") {
+		t.Fatal("API GET leaked the inline SSH private key")
 	}
 
 	req, _ = http.NewRequest(http.MethodGet, ts.URL+"/api/discovery/iis-sites", nil)

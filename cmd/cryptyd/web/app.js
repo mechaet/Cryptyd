@@ -6,6 +6,7 @@ const state = {
   postproc: defaultPostProcessing(),
   iisDraft: null,
   rdsDraft: null,
+  linuxDraft: null,
   discoveredSites: [],
 };
 
@@ -37,8 +38,34 @@ function defaultRDS() {
   };
 }
 
+function defaultLinuxTarget() {
+  return {
+    name: "",
+    host: "",
+    port: 22,
+    username: "",
+    privateKeyPath: "",
+    privateKeyInline: "",
+    passphrase: "",
+    knownHostsPath: "",
+    hostFingerprint: "",
+    insecureSkipHostKey: false,
+    webServer: "apache2",
+    certPath: "/etc/ssl/certs/example-fullchain.pem",
+    keyPath: "/etc/ssl/private/example-privkey.pem",
+    chainPath: "",
+    updateConfig: true,
+    configPath: "/etc/apache2/sites-available/example-ssl.conf",
+    reloadCommand: "",
+  };
+}
+
+function defaultLinuxSSH() {
+  return { enabled: false, targets: [defaultLinuxTarget()] };
+}
+
 function defaultPostProcessing() {
-  return { iis: defaultIIS(), rds: defaultRDS() };
+  return { iis: defaultIIS(), rds: defaultRDS(), linuxSsh: defaultLinuxSSH() };
 }
 
 function clone(v) { return JSON.parse(JSON.stringify(v)); }
@@ -101,7 +128,20 @@ function workflowBadges(cert) {
     if (pp.rds.rdWebAccess !== false) badges.push(badge("RD Web", pp.rds.lastStatus));
     if (pp.rds.rdGateway !== false) badges.push(badge("RD Gateway", pp.rds.lastStatus));
   }
+  if (pp.linuxSsh?.enabled) {
+    const servers = new Set((pp.linuxSsh.targets || []).map(t => t.webServer || "apache2"));
+    if (servers.has("apache2")) badges.push(badge("Apache2", linuxBadgeStatus(pp.linuxSsh, "apache2")));
+    if (servers.has("nginx")) badges.push(badge("Nginx", linuxBadgeStatus(pp.linuxSsh, "nginx")));
+    if (servers.has("custom") || servers.size === 0) badges.push(badge("Linux SSH", pp.linuxSsh.lastStatus));
+  }
   return badges.length ? `<div class="pp-badges">${badges.join("")}</div>` : "";
+}
+
+function linuxBadgeStatus(linux, server) {
+  const matches = (linux.targets || []).filter(t => (t.webServer || "apache2") === server);
+  if (matches.some(t => t.lastStatus === "failed")) return "failed";
+  if (matches.length && matches.every(t => t.lastStatus === "success")) return "success";
+  return linux.lastStatus;
 }
 
 function badge(label, status) {
@@ -140,20 +180,38 @@ async function refreshDashboard() {
 
 function loadPostProcessing(cert) {
   const src = cert?.postProcessing || {};
+  const linuxTargets = (src.linuxSsh?.targets || []).map(t => Object.assign(defaultLinuxTarget(), t));
   state.postproc = {
     iis: Object.assign(defaultIIS(), src.iis || {}, { enabled: !!src.iis?.enabled }),
     rds: Object.assign(defaultRDS(), src.rds || {}, { enabled: !!src.rds?.enabled }),
+    linuxSsh: Object.assign(defaultLinuxSSH(), src.linuxSsh || {}, {
+      enabled: !!src.linuxSsh?.enabled,
+      targets: linuxTargets.length ? linuxTargets : [defaultLinuxTarget()],
+    }),
   };
   if (src.iis?.requireSni === undefined) state.postproc.iis.requireSni = state.postproc.iis.hostnameMode !== "blank";
   if (src.iis?.createBinding === undefined) state.postproc.iis.createBinding = true;
   $("pp-iis-enabled").checked = !!state.postproc.iis.enabled;
   $("pp-rds-enabled").checked = !!state.postproc.rds.enabled;
+  $("pp-linux-enabled").checked = !!state.postproc.linuxSsh.enabled;
   renderPostProcessingSummary();
 }
 
 function renderPostProcessingSummary() {
   $("pp-iis-summary").textContent = state.postproc.iis.enabled ? iisSummary(state.postproc.iis) : "Disabled";
   $("pp-rds-summary").textContent = state.postproc.rds.enabled ? rdsSummary(state.postproc.rds) : "Disabled";
+  $("pp-linux-summary").textContent = state.postproc.linuxSsh.enabled ? linuxSummary(state.postproc.linuxSsh) : "Disabled";
+}
+
+function linuxSummary(linux) {
+  const targets = linux.targets || [];
+  const servers = [...new Set(targets.map(t => {
+    if (t.webServer === "nginx") return "Nginx";
+    if (t.webServer === "custom") return "Files only";
+    return "Apache2";
+  }))];
+  const count = targets.filter(t => t.host).length || targets.length;
+  return `${count} server${count === 1 ? "" : "s"} · ${servers.join(", ") || "Apache2"}`;
 }
 
 function iisSummary(iis) {
@@ -203,6 +261,7 @@ async function saveCert() {
   const challengeSel = $("cert-challenge").value;
   state.postproc.iis.enabled = $("pp-iis-enabled").checked;
   state.postproc.rds.enabled = $("pp-rds-enabled").checked;
+  state.postproc.linuxSsh.enabled = $("pp-linux-enabled").checked;
   const body = {
     name: $("cert-name").value,
     hostnamesRaw: $("cert-hosts").value,
@@ -298,6 +357,90 @@ function openRDSPanel() {
   $("rds-panel").classList.remove("hidden");
 }
 
+function openLinuxPanel() {
+  state.linuxDraft = clone(state.postproc.linuxSsh);
+  if (!state.linuxDraft.targets?.length) state.linuxDraft.targets = [defaultLinuxTarget()];
+  renderLinuxTargets();
+  $("linux-panel").classList.remove("hidden");
+}
+
+function renderLinuxTargets() {
+  $("linux-targets").innerHTML = (state.linuxDraft.targets || []).map((t, i) => `
+    <div class="linux-target" data-index="${i}">
+      <div class="linux-target-head">
+        <strong>Target ${i + 1}</strong>
+        <button type="button" class="btn" data-linux-remove="${i}">Remove</button>
+      </div>
+      <div class="row">
+        <label>Target name <input data-linux="name" value="${escapeHtml(t.name || "")}" placeholder="web-1" /></label>
+        <label>Host <input data-linux="host" value="${escapeHtml(t.host || "")}" placeholder="linux.example.com" /></label>
+        <label>Port <input data-linux="port" type="number" value="${t.port || 22}" /></label>
+      </div>
+      <div class="row">
+        <label>Username <input data-linux="username" value="${escapeHtml(t.username || "")}" placeholder="deploy" /></label>
+        <label>Web server
+          <select data-linux="webServer">
+            <option value="apache2" ${t.webServer !== "nginx" && t.webServer !== "custom" ? "selected" : ""}>Apache2</option>
+            <option value="nginx" ${t.webServer === "nginx" ? "selected" : ""}>Nginx</option>
+            <option value="custom" ${t.webServer === "custom" ? "selected" : ""}>Custom / Files only</option>
+          </select>
+        </label>
+      </div>
+      <div class="row wrap">
+        <button type="button" class="btn" data-linux-test="${i}">Test SSH connection</button>
+        <span class="muted small ssh-test-result" data-linux-test-result="${i}"></span>
+      </div>
+      <label>Private key path <input data-linux="privateKeyPath" value="${escapeHtml(t.privateKeyPath || "")}" placeholder="C:\\Users\\ops\\.ssh\\id_ed25519" /></label>
+      <label>Or paste private key
+        <textarea data-linux="privateKeyInline" rows="2" placeholder="Paste an OpenSSH or PEM private key">${escapeHtml(t.privateKeyInline || "")}</textarea>
+      </label>
+      <label>Key passphrase <input data-linux="passphrase" type="password" value="${escapeHtml(t.passphrase || "")}" /></label>
+      <div class="row">
+        <label>known_hosts path <input data-linux="knownHostsPath" value="${escapeHtml(t.knownHostsPath || "")}" placeholder="Optional" /></label>
+        <label>Host key fingerprint <input data-linux="hostFingerprint" value="${escapeHtml(t.hostFingerprint || "")}" placeholder="SHA256:… or blank for TOFU" /></label>
+      </div>
+      <label class="check"><input data-linux="insecureSkipHostKey" type="checkbox" ${t.insecureSkipHostKey ? "checked" : ""} /> Skip host key verification (lab/internal use only)</label>
+      <label>Certificate / fullchain path <input data-linux="certPath" value="${escapeHtml(t.certPath || "")}" /></label>
+      <label>Private key path on server <input data-linux="keyPath" value="${escapeHtml(t.keyPath || "")}" /></label>
+      <label>Optional chain file path <input data-linux="chainPath" value="${escapeHtml(t.chainPath || "")}" placeholder="/etc/ssl/certs/example-chain.pem" /></label>
+      <label class="check"><input data-linux="updateConfig" type="checkbox" ${t.updateConfig ? "checked" : ""} /> Update web server config file</label>
+      <label>Remote config file path <input data-linux="configPath" value="${escapeHtml(t.configPath || "")}" /></label>
+      <label>Custom reload command <input data-linux="reloadCommand" value="${escapeHtml(t.reloadCommand || "")}" placeholder="Optional override" /></label>
+    </div>`).join("");
+}
+
+function collectLinuxTargets() {
+  return Array.from($("linux-targets").querySelectorAll(".linux-target")).map(card => {
+    const val = (name) => card.querySelector(`[data-linux="${name}"]`);
+    return {
+      name: val("name").value.trim(),
+      host: val("host").value.trim(),
+      port: Number(val("port").value) || 22,
+      username: val("username").value.trim(),
+      webServer: val("webServer").value,
+      privateKeyPath: val("privateKeyPath").value.trim(),
+      privateKeyInline: val("privateKeyInline").value,
+      passphrase: val("passphrase").value,
+      knownHostsPath: val("knownHostsPath").value.trim(),
+      hostFingerprint: val("hostFingerprint").value.trim(),
+      insecureSkipHostKey: val("insecureSkipHostKey").checked,
+      certPath: val("certPath").value.trim(),
+      keyPath: val("keyPath").value.trim(),
+      chainPath: val("chainPath").value.trim(),
+      updateConfig: val("updateConfig").checked,
+      configPath: val("configPath").value.trim(),
+      reloadCommand: val("reloadCommand").value.trim(),
+    };
+  });
+}
+
+function saveLinuxPanel() {
+  state.postproc.linuxSsh = { enabled: true, targets: collectLinuxTargets() };
+  $("pp-linux-enabled").checked = true;
+  $("linux-panel").classList.add("hidden");
+  renderPostProcessingSummary();
+}
+
 function saveRDSPanel() {
   state.postproc.rds = {
     enabled: true,
@@ -389,6 +532,8 @@ function showDetails(cert) {
     <p>Scheduled renewal: ${fmtDate(cert.scheduledRenewal)}</p>
     ${workflowDetail("IIS Website", pp.iis)}
     ${workflowDetail("RD Web & RD Gateway", pp.rds)}
+    ${workflowDetail("Linux SSH", pp.linuxSsh)}
+    ${(pp.linuxSsh?.targets || []).map(t => `<p class="muted small">${escapeHtml(t.name || t.host || "target")} · ${escapeHtml(t.webServer || "apache2")} · ${escapeHtml(t.lastStatus || "not run yet")}${t.lastError ? " · " + escapeHtml(t.lastError) : ""}</p>`).join("")}
     <div class="row wrap">
       <button class="btn primary" id="details-deploy" data-id="${cert.id}">Run post-processing</button>
       <a class="btn" href="/api/certificates/${cert.id}/export?file=fullchain.pem&token=${encodeURIComponent(state.token)}">fullchain.pem</a>
@@ -441,6 +586,44 @@ $("pp-rds-enabled").addEventListener("change", () => {
 });
 $("pp-iis-configure").addEventListener("click", () => openIISPanel().catch(err => alert(err.message)));
 $("pp-rds-configure").addEventListener("click", openRDSPanel);
+$("pp-linux-enabled").addEventListener("change", () => {
+  state.postproc.linuxSsh.enabled = $("pp-linux-enabled").checked;
+  renderPostProcessingSummary();
+});
+$("pp-linux-configure").addEventListener("click", openLinuxPanel);
+$("linux-panel-close").addEventListener("click", () => $("linux-panel").classList.add("hidden"));
+$("linux-panel-cancel").addEventListener("click", () => $("linux-panel").classList.add("hidden"));
+$("linux-panel-save").addEventListener("click", saveLinuxPanel);
+$("linux-target-add").addEventListener("click", () => {
+  state.linuxDraft.targets = collectLinuxTargets();
+  state.linuxDraft.targets.push(defaultLinuxTarget());
+  renderLinuxTargets();
+});
+$("linux-targets").addEventListener("click", async (ev) => {
+  const remove = ev.target.closest("[data-linux-remove]");
+  if (remove) {
+    state.linuxDraft.targets = collectLinuxTargets().filter((_, i) => i !== Number(remove.dataset.linuxRemove));
+    if (!state.linuxDraft.targets.length) state.linuxDraft.targets = [defaultLinuxTarget()];
+    renderLinuxTargets();
+    return;
+  }
+  const testBtn = ev.target.closest("[data-linux-test]");
+  if (!testBtn) return;
+  const index = Number(testBtn.dataset.linuxTest);
+  const targets = collectLinuxTargets();
+  const resultEl = document.querySelector(`[data-linux-test-result="${index}"]`);
+  resultEl.textContent = "Testing…";
+  try {
+    const body = Object.assign({}, targets[index], {
+      certId: state.editing?.id || "",
+      targetIndex: index,
+    });
+    const res = await api("/api/discovery/test-ssh", { method: "POST", body: JSON.stringify(body) });
+    resultEl.textContent = `${res.message || "Connected"} · sudo=${!!res.sudo} · apache2=${!!res.apache2} · nginx=${!!res.nginx}${res.fingerprint ? " · " + res.fingerprint : ""}`;
+  } catch (err) {
+    resultEl.textContent = err.message;
+  }
+});
 $("iis-panel-close").addEventListener("click", () => $("iis-panel").classList.add("hidden"));
 $("iis-panel-cancel").addEventListener("click", () => $("iis-panel").classList.add("hidden"));
 $("iis-panel-save").addEventListener("click", saveIISPanel);

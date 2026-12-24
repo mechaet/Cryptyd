@@ -91,6 +91,24 @@ func RunPostProcessing(ctx context.Context, runner Runner, log Logger, in Pipeli
 		}
 	}
 
+	if cfg.LinuxSSH.Enabled {
+		updated, out, err := DeployLinuxSSH(ctx, cfg.LinuxSSH, in.Artifacts, log, in.CertID)
+		cfg.LinuxSSH = updated
+		cfg.LinuxSSH.LastAt = time.Now().UTC()
+		if err != nil {
+			cfg.LinuxSSH.LastStatus = "failed"
+			cfg.LinuxSSH.LastError = err.Error()
+			result.Failed = true
+			result.Results = append(result.Results, WorkflowResult{Name: "linuxSsh", Status: "failed", Error: err.Error(), Output: out})
+			logf(log, in.CertID, "error", "Linux SSH post-processing failed: %v %s", err, strings.TrimSpace(out))
+		} else {
+			cfg.LinuxSSH.LastStatus = "success"
+			cfg.LinuxSSH.LastError = ""
+			result.Results = append(result.Results, WorkflowResult{Name: "linuxSsh", Status: "success", Output: out})
+			logf(log, in.CertID, "info", "Linux SSH post-processing completed: %s", strings.TrimSpace(out))
+		}
+	}
+
 	return cfg, result
 }
 

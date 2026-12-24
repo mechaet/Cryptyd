@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -87,5 +88,48 @@ func TestPostProcessingRoundTripAndLegacyCerts(t *testing.T) {
 	var decoded map[string]any
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestLinuxSSHSecretsEncryptedAndMasked(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := &Certificate{
+		ID: "ssh1", Name: "linux.example.com", Hostnames: []string{"linux.example.com"}, Status: "pending",
+		PostProcessing: PostProcessing{
+			LinuxSSH: LinuxSSHWorkflow{
+				Enabled: true,
+				Targets: []LinuxSSHTarget{{
+					Host: "linux.example.com", Username: "deploy",
+					PrivateKeyInline: "INLINE-SECRET-KEY", Passphrase: "secret-pass",
+					WebServer: "nginx",
+				}},
+			},
+		},
+	}
+	if err := st.PutCert(cert); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "INLINE-SECRET-KEY") || strings.Contains(string(raw), "secret-pass") {
+		t.Fatal("linux ssh secrets were stored in plaintext")
+	}
+	reopened, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := reopened.GetCert("ssh1")
+	if got.PostProcessing.LinuxSSH.Targets[0].PrivateKeyInline != "INLINE-SECRET-KEY" {
+		t.Fatalf("secret not restored: %q", got.PostProcessing.LinuxSSH.Targets[0].PrivateKeyInline)
+	}
+	masked := got.PostProcessing.Masked()
+	if masked.LinuxSSH.Targets[0].PrivateKeyInline != SecretMask || masked.LinuxSSH.Targets[0].Passphrase != SecretMask {
+		t.Fatalf("secrets not masked: %+v", masked.LinuxSSH.Targets[0])
 	}
 }

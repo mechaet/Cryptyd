@@ -118,9 +118,18 @@ input, select, textarea {
   width: min(680px, 100%); background: var(--bg-elev); border: 1px solid var(--line);
   border-radius: 18px; box-shadow: var(--shadow);
 }
-.modal-card.wide { width: min(740px, 100%); }
+.modal-card.wide { width: min(820px, 100%); }
+.linux-target {
+  border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px;
+  background: var(--bg); margin: 0 0 12px;
+}
+.linux-target label { margin-bottom: 8px; }
+.linux-target-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+.linux-target-head strong { color: var(--text); }
+.ssh-test-result { margin: 0; }
 .modal-head, .modal-foot { display: flex; justify-content: space-between; align-items: center; padding: 14px 16px; }
-.modal-body { padding: 0 16px 8px; max-height: min(72vh, 680px); overflow: auto; }
+.modal-body { padding: 0 16px 8px; max-height: min(78vh, 760px); overflow: auto; }
+#linux-panel .modal-body { max-height: min(88vh, 980px); }
 .modal-foot { justify-content: flex-end; gap: 8px; }
 .pp-section {
   margin: 8px 0 14px; padding: 12px; border: 1px solid var(--line);

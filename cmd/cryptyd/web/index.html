@@ -228,7 +228,7 @@
         <div class="pp-section">
           <div class="pp-head">
             <h3>Post-processing</h3>
-            <p class="muted small">Optional workflows that run after issuance or renewal. Both can be enabled together.</p>
+            <p class="muted small">Optional workflows that run after issuance or renewal. All three can be enabled together.</p>
           </div>
           <div class="pp-row">
             <label class="check"><input type="checkbox" id="pp-iis-enabled" /> IIS Website</label>
@@ -239,6 +239,11 @@
             <label class="check"><input type="checkbox" id="pp-rds-enabled" /> RD Web &amp; RD Gateway</label>
             <div class="pp-summary muted small" id="pp-rds-summary">Not configured</div>
             <button type="button" class="btn" id="pp-rds-configure">Configure</button>
+          </div>
+          <div class="pp-row">
+            <label class="check"><input type="checkbox" id="pp-linux-enabled" /> Linux SSH (Apache2 / Nginx)</label>
+            <div class="pp-summary muted small" id="pp-linux-summary">Not configured</div>
+            <button type="button" class="btn" id="pp-linux-configure">Configure</button>
           </div>
         </div>
       </div>
@@ -321,6 +326,23 @@
       <div class="modal-foot">
         <button type="button" class="btn" id="rds-panel-cancel">Cancel</button>
         <button type="button" class="btn primary" id="rds-panel-save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="linux-panel" class="modal hidden nested">
+    <div class="modal-card wide">
+      <div class="modal-head">
+        <h2>Linux SSH (Apache2 / Nginx)</h2>
+        <button class="icon-btn" id="linux-panel-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="linux-targets"></div>
+        <button type="button" class="btn" id="linux-target-add">Add target</button>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" id="linux-panel-cancel">Cancel</button>
+        <button type="button" class="btn primary" id="linux-panel-save">Save</button>
       </div>
     </div>
   </div>

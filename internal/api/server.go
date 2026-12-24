@@ -46,6 +46,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/account", s.withAuth(s.handleAccount))
 	mux.HandleFunc("/api/service", s.withAuth(s.handleService))
 	mux.HandleFunc("/api/discovery/iis-sites", s.withAuth(s.handleIISDiscovery))
+	mux.HandleFunc("/api/discovery/test-ssh", s.withAuth(s.handleTestSSH))
 	mux.HandleFunc("/api/demo/seed", s.withAuth(s.handleDemoSeed))
 	if s.Web != nil {
 		fileServer := http.FileServer(http.FS(s.Web))
@@ -364,6 +365,49 @@ func (s *Server) handleIISDiscovery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (s *Server) handleTestSSH(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		store.LinuxSSHTarget
+		CertID      string `json:"certId"`
+		TargetIndex *int   `json:"targetIndex"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	target := req.LinuxSSHTarget
+	if req.CertID != "" {
+		if cert, ok := s.Store.GetCert(req.CertID); ok {
+			idx := 0
+			if req.TargetIndex != nil {
+				idx = *req.TargetIndex
+			}
+			if idx >= 0 && idx < len(cert.PostProcessing.LinuxSSH.Targets) {
+				stored := cert.PostProcessing.LinuxSSH.Targets[idx]
+				if target.PrivateKeyInline == "" || target.PrivateKeyInline == store.SecretMask {
+					target.PrivateKeyInline = stored.PrivateKeyInline
+				}
+				if target.Passphrase == "" || target.Passphrase == store.SecretMask {
+					target.Passphrase = stored.Passphrase
+				}
+				if target.PrivateKeyPath == "" {
+					target.PrivateKeyPath = stored.PrivateKeyPath
+				}
+			}
+		}
+	}
+	result, err := deploy.TestLinuxSSH(r.Context(), target)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "result": result})
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
 func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request) {
 	if !s.Demo {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "demo mode disabled"})
@@ -455,6 +499,7 @@ func (s *Server) upsert(id string, req certRequest) (*store.Certificate, error) 
 	cert.PostProcessing.RDS.LastStatus = prev.RDS.LastStatus
 	cert.PostProcessing.RDS.LastAt = prev.RDS.LastAt
 	cert.PostProcessing.RDS.LastError = prev.RDS.LastError
+	cert.PostProcessing.LinuxSSH = store.PreserveLinuxSecrets(cert.PostProcessing.LinuxSSH, prev.LinuxSSH)
 	if err := s.Store.PutCert(cert); err != nil {
 		return nil, err
 	}
@@ -490,7 +535,7 @@ func (s *Server) decorateOne(c *store.Certificate) map[string]any {
 		"id": c.ID, "name": c.Name, "hostnames": c.Hostnames, "challenge": c.Challenge,
 		"httpMode": c.HTTPMode, "webroot": c.Webroot, "keyAlg": c.KeyAlg, "profile": c.Profile,
 		"environment": c.Environment, "installStore": c.InstallStore, "exportDir": c.ExportDir,
-		"hook": c.Hook, "postProcessing": c.PostProcessing, "status": c.Status, "lastError": c.LastError, "notBefore": c.NotBefore,
+		"hook": c.Hook, "postProcessing": c.PostProcessing.Masked(), "status": c.Status, "lastError": c.LastError, "notBefore": c.NotBefore,
 		"notAfter": c.NotAfter, "daysRemaining": days, "ariCertId": c.ARICertID,
 		"ariWindowStart": c.ARIWindowStart, "ariWindowEnd": c.ARIWindowEnd,
 		"ariExplanation": c.ARIExplanation, "ariStatus": ariStatus,
@@ -539,6 +584,25 @@ func seedDemo(st *store.Store, log *logging.Logger) {
 					RestartTSGateway: store.BoolPtr(true),
 					LastStatus:       "success", LastAt: now.Add(-2 * time.Hour),
 				},
+				LinuxSSH: store.LinuxSSHWorkflow{
+					Enabled: true, LastStatus: "success", LastAt: now.Add(-90 * time.Minute),
+					Targets: []store.LinuxSSHTarget{
+						{
+							Name: "web-apache", Host: "apache.example.com", Port: 22, Username: "deploy",
+							WebServer: "apache2", CertPath: "/etc/ssl/certs/example-fullchain.pem",
+							KeyPath: "/etc/ssl/private/example-privkey.pem", UpdateConfig: true,
+							ConfigPath: "/etc/apache2/sites-available/example-ssl.conf",
+							LastStatus: "success", LastAt: now.Add(-90 * time.Minute),
+						},
+						{
+							Name: "web-nginx", Host: "nginx.example.com", Port: 22, Username: "deploy",
+							WebServer: "nginx", CertPath: "/etc/ssl/certs/example-fullchain.pem",
+							KeyPath: "/etc/ssl/private/example-privkey.pem", UpdateConfig: true,
+							ConfigPath: "/etc/nginx/sites-available/example.conf",
+							LastStatus: "success", LastAt: now.Add(-90 * time.Minute),
+						},
+					},
+				},
 			},
 			NotBefore: now.Add(-40 * 24 * time.Hour), NotAfter: now.Add(50 * 24 * time.Hour),
 			ARICertID:      "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE",
@@ -555,6 +619,14 @@ func seedDemo(st *store.Store, log *logging.Logger) {
 					BindIP: "*", Port: 443, HostnameMode: "specific", Hostnames: []string{"api.example.com"},
 					RequireSNI: store.BoolPtr(true), CreateBinding: store.BoolPtr(true), Store: "WebHosting",
 					LastStatus: "success", LastAt: now.Add(-6 * time.Hour),
+				},
+				LinuxSSH: store.LinuxSSHWorkflow{
+					Enabled: true, LastStatus: "success", LastAt: now.Add(-5 * time.Hour),
+					Targets: []store.LinuxSSHTarget{{
+						Name: "api-nginx", Host: "api.example.com", Port: 22, Username: "deploy",
+						WebServer: "nginx", CertPath: "/etc/nginx/ssl/api-fullchain.pem",
+						KeyPath: "/etc/nginx/ssl/api-privkey.pem", LastStatus: "success", LastAt: now.Add(-5 * time.Hour),
+					}},
 				},
 			},
 			NotBefore: now.Add(-30 * 24 * time.Hour), NotAfter: now.Add(15 * 24 * time.Hour),

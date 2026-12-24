@@ -14,7 +14,7 @@ Cryptyd is a Let's Encrypt ACME v2 client for Windows. It runs as a native Windo
 - HTTP-01 standalone listener and optional webroot mode
 - Cloudflare DNS-01 with zone auto-discovery, multi-TXT support, and guaranteed cleanup
 - PEM and PKCS#12 export plus optional Windows Certificate Store installation
-- Post-processing workflows for IIS website binding and RD Web / RD Gateway certificates
+- Post-processing workflows for IIS website binding, RD Web / RD Gateway certificates, and Linux SSH deployment to Apache2 or Nginx
 - Local management API on `127.0.0.1:8447` protected by a generated token
 - Light and dark GUI themes with a header toggle
 
@@ -60,7 +60,7 @@ The installer registers the `Cryptyd` service, starts it, and creates Start Menu
 5. For DNS-01, paste a Cloudflare API token and click **Test Cloudflare connection**.
 6. Save settings.
 7. On **Certificates**, click **Add certificate**, enter hostnames, and choose HTTP-01 or Cloudflare DNS-01.
-8. Optionally enable **IIS Website** and/or **RD Web & RD Gateway**, then use **Configure** to set each workflow.
+8. Optionally enable **IIS Website**, **RD Web & RD Gateway**, and/or **Linux SSH (Apache2 / Nginx)**, then use **Configure** to set each workflow.
 9. Use **Issue / Renew Now**. After issuance, **Details → Run post-processing** can re-apply the enabled workflows without contacting Let's Encrypt.
 
 Wildcard names automatically switch the challenge to DNS-01.

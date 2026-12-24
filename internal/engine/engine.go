@@ -493,6 +493,13 @@ func pipelineResultFromCert(cert *store.Certificate) deploy.PipelineResult {
 			result.Failed = true
 		}
 	}
+	if cert.PostProcessing.LinuxSSH.Enabled || cert.PostProcessing.LinuxSSH.LastStatus != "" {
+		item := deploy.WorkflowResult{Name: "linuxSsh", Status: cert.PostProcessing.LinuxSSH.LastStatus, Error: cert.PostProcessing.LinuxSSH.LastError}
+		result.Results = append(result.Results, item)
+		if item.Status == "failed" {
+			result.Failed = true
+		}
+	}
 	return result
 }
 

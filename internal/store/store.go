@@ -224,6 +224,7 @@ func (s *Store) load() error {
 		}
 	}
 	for _, c := range st.Certificates {
+		unprotectCertSecrets(c)
 		c.PostProcessing.Normalize()
 		s.certs[c.ID] = c
 	}
@@ -247,7 +248,11 @@ func (s *Store) saveLocked() error {
 		st.CloudflareSecret = base64.StdEncoding.EncodeToString(enc)
 	}
 	for _, c := range s.certs {
-		st.Certificates = append(st.Certificates, c)
+		protected, err := protectCertSecrets(c)
+		if err != nil {
+			return err
+		}
+		st.Certificates = append(st.Certificates, protected)
 	}
 	data, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
