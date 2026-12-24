@@ -68,7 +68,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "mcp":
-		if err := runMCPStdio(); err != nil {
+		if err := runMCPStdio(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -97,11 +97,13 @@ Usage:
   cryptyd status      Show Windows service status
   cryptyd gui         Open the desktop GUI
   cryptyd mcp         Run the MCP stdio bridge for local agent clients
+  cryptyd mcp --token-name <name>
+  cryptyd mcp --token <secret>
   cryptyd version     Print version
 `, version.Name, version.Version)
 }
 
-func runMCPStdio() error {
+func runMCPStdio(args []string) error {
 	st, err := store.Open(config.DataDir())
 	if err != nil {
 		return err
@@ -110,7 +112,50 @@ func runMCPStdio() error {
 	if !cfg.MCPEnabled {
 		return fmt.Errorf("MCP server is disabled in Cryptyd settings")
 	}
-	return mcp.ProxyStdio(os.Stdin, os.Stdout, mcp.EndpointURL(cfg), st.MCPToken())
+	token, err := resolveMCPStdioToken(st, args)
+	if err != nil {
+		return err
+	}
+	return mcp.ProxyStdio(os.Stdin, os.Stdout, mcp.EndpointURL(cfg), token)
+}
+
+func resolveMCPStdioToken(st *store.Store, args []string) (string, error) {
+	var tokenName, tokenSecret string
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--token-name":
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("--token-name requires a value")
+			}
+			tokenName = args[i+1]
+			i++
+		case "--token":
+			if i+1 >= len(args) {
+				return "", fmt.Errorf("--token requires a value")
+			}
+			tokenSecret = args[i+1]
+			i++
+		default:
+			return "", fmt.Errorf("unknown mcp argument %q", args[i])
+		}
+	}
+	if tokenSecret != "" {
+		return tokenSecret, nil
+	}
+	if tokenName != "" {
+		tok, ok := st.FindMCPTokenByName(tokenName)
+		if !ok {
+			return "", fmt.Errorf("MCP token %q was not found", tokenName)
+		}
+		if !tok.Enabled {
+			return "", fmt.Errorf("MCP token %q is disabled", tokenName)
+		}
+		return tok.Token, nil
+	}
+	if tok, ok := st.FirstEnabledMCPToken(); ok {
+		return tok.Token, nil
+	}
+	return "", fmt.Errorf("no enabled MCP token is configured")
 }
 
 func runService() error {

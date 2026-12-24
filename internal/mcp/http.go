@@ -15,11 +15,14 @@ func (s *Server) HTTPHandler() http.Handler {
 }
 
 func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
-	if !s.authorized(r) {
+	actor, ok := s.authenticate(r)
+	if !ok {
+		s.auditAuthFailure()
 		w.Header().Set("WWW-Authenticate", `Bearer realm="cryptyd-mcp"`)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	r = r.WithContext(WithActor(r.Context(), actor))
 	if s.Store != nil && !s.Store.Settings().MCPEnabled {
 		http.Error(w, "MCP server is disabled", http.StatusServiceUnavailable)
 		return
@@ -36,11 +39,15 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) authorized(r *http.Request) bool {
+func (s *Server) authenticate(r *http.Request) (Actor, bool) {
 	if s.Store == nil {
-		return false
+		return Actor{}, false
 	}
-	return TokenEqual(bearerToken(r.Header.Get("Authorization")), s.Store.MCPToken())
+	tok, ok := s.Store.AuthenticateMCP(bearerToken(r.Header.Get("Authorization")))
+	if !ok {
+		return Actor{}, false
+	}
+	return Actor{ID: tok.ID, Name: tok.Name}, true
 }
 
 func (s *Server) handlePOST(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +69,7 @@ func (s *Server) handlePOST(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown session", http.StatusNotFound)
 		return
 	}
-	resp, notification, err := s.HandleJSON(body)
+	resp, notification, err := s.HandleJSONContext(r.Context(), body)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

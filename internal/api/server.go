@@ -54,6 +54,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/demo/seed", s.withAuth(s.handleDemoSeed))
 	mux.HandleFunc("/api/mcp", s.withAuth(s.handleMCPSettings))
 	mux.HandleFunc("/api/mcp/rotate", s.withAuth(s.handleMCPRotate))
+	mux.HandleFunc("/api/mcp/tokens", s.withAuth(s.handleMCPTokens))
+	mux.HandleFunc("/api/mcp/tokens/", s.withAuth(s.handleMCPToken))
 	mux.Handle("/mcp", s.mcpHandler())
 	if s.Web != nil {
 		fileServer := http.FileServer(http.FS(s.Web))
@@ -546,7 +548,13 @@ func (s *Server) handleMCPRotate(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) mcpSettingsPayload() map[string]any {
 	cfg := s.Store.Settings()
+	tokens := s.Store.ListMCPTokens()
 	token := s.Store.MCPToken()
+	selectedName := ""
+	if tok, ok := s.Store.FirstEnabledMCPToken(); ok {
+		selectedName = tok.Name
+		token = tok.Token
+	}
 	endpoint := mcp.EndpointURL(cfg)
 	return map[string]any{
 		"enabled":                 cfg.MCPEnabled,
@@ -554,9 +562,74 @@ func (s *Server) mcpSettingsPayload() map[string]any {
 		"allowPrivateKeyDelivery": cfg.MCPAllowPrivateKeyDelivery,
 		"endpoint":                endpoint,
 		"token":                   token,
+		"tokens":                  tokens,
+		"selectedToken":           selectedName,
 		"sharedListener":          strings.TrimSpace(cfg.MCPBind) == "",
 		"httpConfig":              mcp.ClientConfigHTTP(endpoint, token),
-		"stdioConfig":             mcp.ClientConfigStdio(),
+		"stdioConfig":             mcp.ClientConfigStdioNamed(selectedName),
+	}
+}
+
+func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	tok, err := s.Store.CreateMCPToken(body.Name)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	s.Log.Info("[MCP] created token %s", tok.Name)
+	writeJSON(w, http.StatusCreated, s.mcpSettingsPayload())
+}
+
+func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/mcp/tokens/"), "/")
+	if id == "" {
+		http.NotFound(w, r)
+		return
+	}
+	switch r.Method {
+	case http.MethodPut, http.MethodPost:
+		var body struct {
+			Name    *string `json:"name"`
+			Enabled *bool   `json:"enabled"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if body.Name != nil {
+			if _, err := s.Store.RenameMCPToken(id, *body.Name); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		if body.Enabled != nil {
+			if _, err := s.Store.SetMCPTokenEnabled(id, *body.Enabled); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		s.Log.Info("[MCP] updated token %s", id)
+		writeJSON(w, http.StatusOK, s.mcpSettingsPayload())
+	case http.MethodDelete:
+		if err := s.Store.DeleteMCPToken(id); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.Log.Info("[MCP] deleted token %s", id)
+		writeJSON(w, http.StatusOK, s.mcpSettingsPayload())
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
 	}
 }
 

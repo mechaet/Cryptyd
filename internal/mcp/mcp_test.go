@@ -378,6 +378,11 @@ func TestDomainHelpers(t *testing.T) {
 
 func assertNoSecrets(t *testing.T, blob string, st *store.Store) {
 	t.Helper()
+	for _, tok := range st.ListMCPTokens() {
+		if tok.Token != "" && strings.Contains(blob, tok.Token) {
+			t.Fatalf("MCP response leaked token %s", tok.Name)
+		}
+	}
 	for _, secret := range []string{
 		"cf-secret-token-value",
 		"SUPER-SECRET-SSH-KEY",

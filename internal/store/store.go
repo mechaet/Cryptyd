@@ -53,16 +53,20 @@ type History struct {
 	Status   string    `json:"status"`
 	Detail   string    `json:"detail"`
 	OrderURL string    `json:"orderUrl,omitempty"`
+	Source   string    `json:"source,omitempty"`
+	Actor    string    `json:"actor,omitempty"`
+	ActorID  string    `json:"actorId,omitempty"`
 }
 
 type Store struct {
-	mu       sync.Mutex
-	dir      string
-	settings config.Settings
-	certs    map[string]*Certificate
-	history  []History
-	apiToken string
-	mcpToken string
+	mu        sync.Mutex
+	dir       string
+	settings  config.Settings
+	certs     map[string]*Certificate
+	history   []History
+	apiToken  string
+	mcpToken  string
+	mcpTokens []MCPToken
 }
 
 func Open(dir string) (*Store, error) {
@@ -85,15 +89,12 @@ func Open(dir string) (*Store, error) {
 		s.apiToken = tok
 		changed = true
 	}
-	if s.mcpToken == "" {
-		tok, err := randomToken()
-		if err != nil {
-			return nil, err
-		}
-		s.mcpToken = tok
-		changed = true
+	before := len(s.mcpTokens)
+	legacy := s.mcpToken
+	if err := s.ensureMCPTokensLocked(); err != nil {
+		return nil, err
 	}
-	if changed {
+	if len(s.mcpTokens) != before || (legacy == "" && s.mcpToken != "") || changed {
 		if err := s.saveLocked(); err != nil {
 			return nil, err
 		}
@@ -107,26 +108,6 @@ func (s *Store) APIToken() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.apiToken
-}
-
-func (s *Store) MCPToken() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.mcpToken
-}
-
-func (s *Store) RotateMCPToken() (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	tok, err := randomToken()
-	if err != nil {
-		return "", err
-	}
-	s.mcpToken = tok
-	if err := s.saveLocked(); err != nil {
-		return "", err
-	}
-	return tok, nil
 }
 
 func (s *Store) Settings() config.Settings {
@@ -227,6 +208,7 @@ type diskState struct {
 	History          []History       `json:"history"`
 	APIToken         string          `json:"apiToken"`
 	MCPToken         string          `json:"mcpToken,omitempty"`
+	MCPTokens        []MCPToken      `json:"mcpTokens,omitempty"`
 	MCPInitialized   bool            `json:"mcpInitialized,omitempty"`
 	CloudflareSecret string          `json:"cloudflareSecret,omitempty"`
 }
@@ -254,6 +236,7 @@ func (s *Store) load() error {
 	s.history = st.History
 	s.apiToken = st.APIToken
 	s.mcpToken = st.MCPToken
+	s.mcpTokens = unprotectMCPTokens(st.MCPTokens)
 	if st.CloudflareSecret != "" {
 		raw, err := base64.StdEncoding.DecodeString(st.CloudflareSecret)
 		if err == nil {
@@ -279,6 +262,11 @@ func (s *Store) saveLocked() error {
 		MCPInitialized: true,
 		Certificates:   make([]*Certificate, 0, len(s.certs)),
 	}
+	protectedTokens, err := protectMCPTokens(s.mcpTokens)
+	if err != nil {
+		return err
+	}
+	st.MCPTokens = protectedTokens
 	token := st.Settings.CloudflareToken
 	st.Settings.CloudflareToken = ""
 	if token != "" {

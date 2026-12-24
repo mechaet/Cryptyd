@@ -94,6 +94,10 @@ type rpcResponse struct {
 }
 
 func (s *Server) HandleJSON(raw []byte) (resp []byte, notification bool, err error) {
+	return s.HandleJSONContext(context.Background(), raw)
+}
+
+func (s *Server) HandleJSONContext(ctx context.Context, raw []byte) (resp []byte, notification bool, err error) {
 	var req rpcRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
 		out, _ := json.Marshal(rpcResponse{JSONRPC: "2.0", Error: &rpcError{Code: -32700, Message: "parse error"}})
@@ -104,10 +108,10 @@ func (s *Server) HandleJSON(raw []byte) (resp []byte, notification bool, err err
 		return out, false, nil
 	}
 	if len(req.ID) == 0 || string(req.ID) == "null" {
-		s.handleNotification(req)
+		s.handleNotification(ctx, req)
 		return nil, true, nil
 	}
-	result, rpcErr := s.handleMethod(req)
+	result, rpcErr := s.handleMethod(ctx, req)
 	msg := rpcResponse{JSONRPC: "2.0", ID: req.ID}
 	if rpcErr != nil {
 		msg.Error = rpcErr
@@ -118,29 +122,28 @@ func (s *Server) HandleJSON(raw []byte) (resp []byte, notification bool, err err
 	return out, false, err
 }
 
-func (s *Server) handleNotification(req rpcRequest) {
+func (s *Server) handleNotification(ctx context.Context, req rpcRequest) {
 	switch req.Method {
 	case "notifications/initialized", "initialized":
-		if s.Log != nil {
-			s.Log.Info("[MCP] client initialized")
-		}
+		s.audit(ctx, "", "client initialized")
 	}
 }
 
-func (s *Server) handleMethod(req rpcRequest) (any, *rpcError) {
+func (s *Server) handleMethod(ctx context.Context, req rpcRequest) (any, *rpcError) {
 	switch req.Method {
 	case "initialize":
+		s.audit(ctx, "", "initialize")
 		return s.initialize(req.Params), nil
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
 		return map[string]any{"tools": toolDefinitions()}, nil
 	case "tools/call":
-		return s.callTool(req.Params)
+		return s.callTool(ctx, req.Params)
 	case "resources/list":
 		return s.listResources(), nil
 	case "resources/read":
-		return s.readResource(req.Params)
+		return s.readResource(ctx, req.Params)
 	default:
 		return nil, &rpcError{Code: -32601, Message: "method not found"}
 	}
@@ -161,17 +164,33 @@ func (s *Server) initialize(params json.RawMessage) map[string]any {
 	}
 }
 
-func (s *Server) audit(certID, format string, args ...any) {
-	msg := fmt.Sprintf("[MCP] "+format, args...)
+func (s *Server) audit(ctx context.Context, certID, format string, args ...any) {
+	actor := ActorFrom(ctx)
+	name := actor.Name
+	if name == "" {
+		name = "unknown"
+	}
+	msg := fmt.Sprintf("MCP · %s · "+format, append([]any{name}, args...)...)
 	if s.Log != nil {
-		if certID != "" {
-			s.Log.Cert(certID, "info", "%s", msg)
-		} else {
-			s.Log.Info("%s", msg)
-		}
+		s.Log.MCP(actor.Name, actor.ID, certID, "info", "%s", msg)
 	}
 	if s.Store != nil {
-		_ = s.Store.AddHistory(store.History{CertID: certID, Action: "mcp", Status: "info", Detail: msg})
+		_ = s.Store.AddHistory(store.History{
+			CertID: certID, Action: "mcp", Status: "info", Detail: msg,
+			Source: "mcp", Actor: actor.Name, ActorID: actor.ID,
+		})
+	}
+}
+
+func (s *Server) auditAuthFailure() {
+	msg := "MCP · authentication failed"
+	if s.Log != nil {
+		s.Log.MCP("", "", "", "warn", "%s", msg)
+	}
+	if s.Store != nil {
+		_ = s.Store.AddHistory(store.History{
+			Action: "mcp", Status: "failed", Detail: msg, Source: "mcp",
+		})
 	}
 }
 
@@ -200,11 +219,14 @@ func (s *Server) serviceStatus() map[string]any {
 	for i := len(recent) - 1; i >= 0; i-- {
 		h := recent[i]
 		events = append(events, map[string]any{
-			"time":    h.Time,
-			"cert_id": h.CertID,
-			"action":  h.Action,
-			"status":  h.Status,
-			"detail":  h.Detail,
+			"time":     h.Time,
+			"cert_id":  h.CertID,
+			"action":   h.Action,
+			"status":   h.Status,
+			"detail":   h.Detail,
+			"source":   h.Source,
+			"actor":    h.Actor,
+			"actor_id": h.ActorID,
 		})
 	}
 	endpoint := EndpointURL(cfg)

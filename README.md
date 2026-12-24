@@ -92,7 +92,7 @@ Data is stored in `%ProgramData%\Cryptyd`. The management API listens only on `1
 
 Cryptyd includes a built-in Model Context Protocol server so Cursor, Claude Desktop, and other agents can request, inspect, renew, and post-process certificates through the Windows service.
 
-The MCP endpoint speaks JSON-RPC 2.0 over Streamable HTTP (`2025-03-26`) at `/mcp`. By default it shares the local management listener at `http://127.0.0.1:8447/mcp`. Every `/mcp` request requires `Authorization: Bearer <mcp_token>`. The MCP token is separate from the GUI/API token and can be regenerated from **Settings → MCP Server**.
+The MCP endpoint speaks JSON-RPC 2.0 over Streamable HTTP (`2025-03-26`) at `/mcp`. By default it shares the local management listener at `http://127.0.0.1:8447/mcp`. Every `/mcp` request requires `Authorization: Bearer <mcp_token>`. Cryptyd supports multiple named Bearer tokens, separate from the GUI/API token. Create, rename, disable, and revoke them from **Settings → MCP Server**. A legacy single `mcpToken` is migrated automatically to a token named `Default`.
 
 Optional dedicated bind addresses such as `0.0.0.0:8448` or a Tailscale/LAN IP can be set in the same Settings card. Keep the Bearer token secret if you expose MCP beyond loopback.
 
@@ -100,7 +100,11 @@ Local clients can also launch the stdio bridge:
 
 ```bash
 cryptyd mcp
+cryptyd mcp --token-name cursor-agent
+cryptyd mcp --token <secret>
 ```
+
+If `--token-name` and `--token` are omitted, the stdio bridge uses the first enabled local token.
 
 Streamable HTTP client config:
 
@@ -124,7 +128,7 @@ Stdio client config:
   "mcpServers": {
     "cryptyd": {
       "command": "cryptyd",
-      "args": ["mcp"]
+      "args": ["mcp", "--token-name", "cursor-agent"]
     }
   }
 }
@@ -142,6 +146,9 @@ Read-only resources: `cryptyd://status`, `cryptyd://certificates`, and `cryptyd:
 - MCP never returns Cloudflare API tokens, SSH private keys, SSH passphrases, PFX passwords, or admin/API tokens.
 - Private key PEM delivery is off by default. An agent must pass `include_private_key: true` **and** an administrator must enable **Allow private key delivery over MCP** in Settings.
 - Certificate resources include the public PEM chain only.
+- Named MCP tokens can be disabled or deleted independently. Disabled, deleted, missing, and unknown tokens receive `401 Unauthorized`.
+- Every MCP action is written to the Activity log with the calling token name, for example `MCP: cursor-agent`. Failed authentication attempts are logged without the raw Bearer secret.
+- Raw MCP token values are never written to Activity logs, MCP responses, or error messages.
 
 ## Build from source
 

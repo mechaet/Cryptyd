@@ -3,6 +3,7 @@ package mcp
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -86,7 +87,11 @@ func (s *Server) ServeStdio(in io.Reader, out io.Writer) error {
 		if len(line) == 0 {
 			continue
 		}
-		resp, notification, err := s.HandleJSON(line)
+		ctx := context.Background()
+		if tok, ok := s.Store.FirstEnabledMCPToken(); ok {
+			ctx = WithActor(ctx, Actor{ID: tok.ID, Name: tok.Name})
+		}
+		resp, notification, err := s.HandleJSONContext(ctx, line)
 		if err != nil {
 			return err
 		}
@@ -116,11 +121,19 @@ func ClientConfigHTTP(endpoint, token string) string {
 }
 
 func ClientConfigStdio() string {
+	return ClientConfigStdioNamed("")
+}
+
+func ClientConfigStdioNamed(tokenName string) string {
+	args := []string{"mcp"}
+	if strings.TrimSpace(tokenName) != "" {
+		args = append(args, "--token-name", tokenName)
+	}
 	cfg := map[string]any{
 		"mcpServers": map[string]any{
 			"cryptyd": map[string]any{
 				"command": "cryptyd",
-				"args":    []string{"mcp"},
+				"args":    args,
 			},
 		},
 	}

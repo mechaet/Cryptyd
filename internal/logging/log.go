@@ -11,6 +11,9 @@ type Entry struct {
 	Level   string    `json:"level"`
 	Message string    `json:"message"`
 	CertID  string    `json:"certId,omitempty"`
+	Source  string    `json:"source,omitempty"`
+	Actor   string    `json:"actor,omitempty"`
+	ActorID string    `json:"actorId,omitempty"`
 }
 
 type Logger struct {
@@ -25,7 +28,13 @@ func New() *Logger {
 }
 
 func (l *Logger) log(level, certID, format string, args ...any) {
-	e := Entry{Time: time.Now().UTC(), Level: level, Message: fmt.Sprintf(format, args...), CertID: certID}
+	l.logEntry(Entry{Time: time.Now().UTC(), Level: level, Message: fmt.Sprintf(format, args...), CertID: certID})
+}
+
+func (l *Logger) logEntry(e Entry) {
+	if e.Time.IsZero() {
+		e.Time = time.Now().UTC()
+	}
 	l.mu.Lock()
 	l.entries = append(l.entries, e)
 	if len(l.entries) > l.limit {
@@ -46,6 +55,18 @@ func (l *Logger) Warn(format string, args ...any)  { l.log("warn", "", format, a
 func (l *Logger) Error(format string, args ...any) { l.log("error", "", format, args...) }
 func (l *Logger) Cert(certID, level, format string, args ...any) {
 	l.log(level, certID, format, args...)
+}
+
+func (l *Logger) MCP(actor, actorID, certID, level, format string, args ...any) {
+	l.logEntry(Entry{
+		Time:    time.Now().UTC(),
+		Level:   level,
+		Message: fmt.Sprintf(format, args...),
+		CertID:  certID,
+		Source:  "mcp",
+		Actor:   actor,
+		ActorID: actorID,
+	})
 }
 
 func (l *Logger) Entries(level, query string) []Entry {

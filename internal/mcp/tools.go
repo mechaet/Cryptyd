@@ -84,7 +84,7 @@ type toolCallParams struct {
 	Arguments json.RawMessage `json:"arguments"`
 }
 
-func (s *Server) callTool(params json.RawMessage) (any, *rpcError) {
+func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rpcError) {
 	var p toolCallParams
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -94,30 +94,35 @@ func (s *Server) callTool(params json.RawMessage) (any, *rpcError) {
 	if p.Name == "" {
 		return nil, &rpcError{Code: -32602, Message: "tool name is required"}
 	}
-	result, err := s.dispatchTool(p.Name, p.Arguments)
+	result, err := s.dispatchTool(ctx, p.Name, p.Arguments)
 	if err != nil {
+		s.audit(ctx, "", "tools/call %s failed: %v", p.Name, err)
 		return toolError(err.Error()), nil
 	}
 	return toolOK(result), nil
 }
 
-func (s *Server) dispatchTool(name string, args json.RawMessage) (any, error) {
+func (s *Server) dispatchTool(ctx context.Context, name string, args json.RawMessage) (any, error) {
 	switch name {
 	case "list_certificates":
+		s.audit(ctx, "", "list_certificates")
 		return s.toolListCertificates()
 	case "get_certificate":
+		s.audit(ctx, "", "get_certificate")
 		return s.toolGetCertificate(args)
 	case "request_certificate":
-		return s.toolRequestCertificate(args)
+		return s.toolRequestCertificate(ctx, args)
 	case "renew_certificate":
-		return s.toolRenewCertificate(args)
+		return s.toolRenewCertificate(ctx, args)
 	case "run_post_processing":
-		return s.toolRunPostProcessing(args)
+		return s.toolRunPostProcessing(ctx, args)
 	case "delete_certificate":
-		return s.toolDeleteCertificate(args)
+		return s.toolDeleteCertificate(ctx, args)
 	case "list_iis_sites":
+		s.audit(ctx, "", "list_iis_sites")
 		return s.toolListIISSites()
 	case "get_service_status":
+		s.audit(ctx, "", "get_service_status")
 		return s.serviceStatus(), nil
 	default:
 		return nil, fmt.Errorf("unknown tool %s", name)
@@ -189,7 +194,7 @@ type requestArgs struct {
 	WindowsStore      *bool           `json:"windows_store"`
 }
 
-func (s *Server) toolRequestCertificate(args json.RawMessage) (any, error) {
+func (s *Server) toolRequestCertificate(ctx context.Context, args json.RawMessage) (any, error) {
 	var in requestArgs
 	if err := json.Unmarshal(args, &in); err != nil {
 		return nil, fmt.Errorf("invalid arguments")
@@ -198,12 +203,12 @@ func (s *Server) toolRequestCertificate(args json.RawMessage) (any, error) {
 	if err := validateHostnames(domains); err != nil {
 		return nil, err
 	}
-	s.audit("", "request_certificate domains=%s force_renew=%v", strings.Join(domains, ","), in.ForceRenew)
+	s.audit(ctx, "", "request_certificate domains=%s force_renew=%v", strings.Join(domains, ","), in.ForceRenew)
 
 	existing := findCoveringCert(s.Store.ListCerts(), domains, in.Directory)
 	now := time.Now().UTC()
 	if existing != nil && !in.ForceRenew && !needsRenewal(existing, now) {
-		s.audit(existing.ID, "request_certificate reused existing certificate for %s", strings.Join(domains, ","))
+		s.audit(ctx, existing.ID, "request_certificate reused existing certificate for %s", strings.Join(domains, ","))
 		return s.deliverCert(existing, "existing", true, in.IncludePrivateKey)
 	}
 
@@ -224,7 +229,7 @@ func (s *Server) toolRequestCertificate(args json.RawMessage) (any, error) {
 	if err := s.Runtime.Issue(context.Background(), cert.ID, renewal && cert.Status == "active"); err != nil {
 		updated, _ := s.Store.GetCert(cert.ID)
 		if updated != nil {
-			s.audit(cert.ID, "request_certificate issuance failed: %v", err)
+			s.audit(ctx, cert.ID, "request_certificate issuance failed: %v", err)
 			del, _ := s.deliverCert(updated, "failed", false, false)
 			return del, err
 		}
@@ -238,7 +243,7 @@ func (s *Server) toolRequestCertificate(args json.RawMessage) (any, error) {
 	if renewal {
 		status = "renewed"
 	}
-	s.audit(updated.ID, "request_certificate %s %s", status, strings.Join(domains, ","))
+	s.audit(ctx, updated.ID, "request_certificate %s %s", status, strings.Join(domains, ","))
 	return s.deliverCert(updated, status, false, in.IncludePrivateKey)
 }
 
@@ -424,12 +429,12 @@ func parseLinuxTargets(in []any) []store.LinuxSSHTarget {
 	return out
 }
 
-func (s *Server) toolRenewCertificate(args json.RawMessage) (any, error) {
+func (s *Server) toolRenewCertificate(ctx context.Context, args json.RawMessage) (any, error) {
 	cert, in, err := s.lookup(args)
 	if err != nil {
 		return nil, err
 	}
-	s.audit(cert.ID, "renew_certificate force=%v", in.Force)
+	s.audit(ctx, cert.ID, "renew_certificate force=%v", in.Force)
 	if s.Runtime == nil {
 		return nil, fmt.Errorf("certificate runtime is unavailable")
 	}
@@ -437,11 +442,11 @@ func (s *Server) toolRenewCertificate(args json.RawMessage) (any, error) {
 		return nil, err
 	}
 	updated, _ := s.Store.GetCert(cert.ID)
-	s.audit(cert.ID, "renew_certificate completed")
+	s.audit(ctx, cert.ID, "renew_certificate completed")
 	return s.deliverCert(updated, "renewed", false, in.IncludePrivateKey)
 }
 
-func (s *Server) toolRunPostProcessing(args json.RawMessage) (any, error) {
+func (s *Server) toolRunPostProcessing(ctx context.Context, args json.RawMessage) (any, error) {
 	cert, _, err := s.lookup(args)
 	if err != nil {
 		return nil, err
@@ -449,7 +454,7 @@ func (s *Server) toolRunPostProcessing(args json.RawMessage) (any, error) {
 	if s.Runtime == nil {
 		return nil, fmt.Errorf("certificate runtime is unavailable")
 	}
-	s.audit(cert.ID, "run_post_processing")
+	s.audit(ctx, cert.ID, "run_post_processing")
 	result, err := s.Runtime.Deploy(context.Background(), cert.ID)
 	updated, _ := s.Store.GetCert(cert.ID)
 	out := map[string]any{
@@ -467,12 +472,12 @@ func (s *Server) toolRunPostProcessing(args json.RawMessage) (any, error) {
 	return out, nil
 }
 
-func (s *Server) toolDeleteCertificate(args json.RawMessage) (any, error) {
+func (s *Server) toolDeleteCertificate(ctx context.Context, args json.RawMessage) (any, error) {
 	cert, in, err := s.lookup(args)
 	if err != nil {
 		return nil, err
 	}
-	s.audit(cert.ID, "delete_certificate revoke=%v", in.Revoke)
+	s.audit(ctx, cert.ID, "delete_certificate revoke=%v", in.Revoke)
 	if in.Revoke {
 		if s.Runtime == nil {
 			return nil, fmt.Errorf("certificate runtime is unavailable")
@@ -511,7 +516,8 @@ func (s *Server) listResources() map[string]any {
 	return map[string]any{"resources": resources}
 }
 
-func (s *Server) readResource(params json.RawMessage) (any, *rpcError) {
+func (s *Server) readResource(ctx context.Context, params json.RawMessage) (any, *rpcError) {
+	s.audit(ctx, "", "resources/read")
 	var p struct {
 		URI string `json:"uri"`
 	}

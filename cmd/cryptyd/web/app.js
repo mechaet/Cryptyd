@@ -10,7 +10,8 @@ const state = {
   discoveredSites: [],
   mcp: null,
   mcpTab: "http",
-  mcpRevealed: false,
+  mcpSelectedId: "",
+  mcpRevealed: {},
 };
 
 if (state.token) localStorage.setItem("cryptyd.token", state.token);
@@ -488,15 +489,62 @@ async function loadMCPSettings() {
   $("mcp-bind").value = mcp.bind || "";
   $("mcp-allow-key").checked = !!mcp.allowPrivateKeyDelivery;
   $("mcp-endpoint").value = mcp.endpoint || "";
-  $("mcp-token").value = mcp.token || "";
-  $("mcp-token").type = state.mcpRevealed ? "text" : "password";
-  $("mcp-reveal-token").textContent = state.mcpRevealed ? "Hide" : "Reveal";
+  const tokens = mcp.tokens || [];
+  if (!tokens.some(t => t.id === state.mcpSelectedId)) {
+    const preferred = tokens.find(t => t.enabled) || tokens[0];
+    state.mcpSelectedId = preferred?.id || "";
+  }
+  renderMCPTokens();
   renderMCPSnippet();
+}
+
+function selectedMCPToken() {
+  return (state.mcp?.tokens || []).find(t => t.id === state.mcpSelectedId) || null;
+}
+
+function renderMCPTokens() {
+  const tokens = state.mcp?.tokens || [];
+  $("mcp-token-list").innerHTML = tokens.map(tok => {
+    const revealed = !!state.mcpRevealed[tok.id];
+    const preview = revealed ? (tok.token || "") : "••••••••••••••••";
+    const created = tok.createdAt ? fmtDate(tok.createdAt) : "—";
+    const used = tok.lastUsedAt && !String(tok.lastUsedAt).startsWith("0001") ? fmtDate(tok.lastUsedAt) : "Never";
+    return `<div class="mcp-token-card ${tok.id === state.mcpSelectedId ? "selected" : ""}" data-token-id="${escapeHtml(tok.id)}">
+      <div class="row wrap">
+        <label>Name <input data-token-name="${escapeHtml(tok.id)}" value="${escapeHtml(tok.name || "")}" /></label>
+        <label class="check"><input type="checkbox" data-token-enabled="${escapeHtml(tok.id)}" ${tok.enabled ? "checked" : ""} /> <span class="${tok.enabled ? "mcp-status-on" : "mcp-status-off"}">${tok.enabled ? "Active" : "Disabled"}</span></label>
+      </div>
+      <div class="mcp-token-meta"><span>Created ${escapeHtml(created)}</span><span>Last used ${escapeHtml(used)}</span></div>
+      <label>Token <input data-token-secret="${escapeHtml(tok.id)}" value="${escapeHtml(preview)}" readonly /></label>
+      <div class="mcp-token-actions">
+        <button type="button" class="btn" data-token-reveal="${escapeHtml(tok.id)}">${revealed ? "Hide" : "Reveal"}</button>
+        <button type="button" class="btn" data-token-copy="${escapeHtml(tok.id)}">Copy Token</button>
+        <button type="button" class="btn" data-token-use="${escapeHtml(tok.id)}">Use in Client Config</button>
+        <button type="button" class="btn" data-token-rename="${escapeHtml(tok.id)}">Rename</button>
+        <button type="button" class="btn danger" data-token-delete="${escapeHtml(tok.id)}">Delete / Revoke</button>
+      </div>
+    </div>`;
+  }).join("") || `<div class="muted">No MCP tokens yet. Create one to connect an agent.</div>`;
 }
 
 function renderMCPSnippet() {
   const mcp = state.mcp || {};
-  $("mcp-snippet").value = state.mcpTab === "stdio" ? (mcp.stdioConfig || "") : (mcp.httpConfig || "");
+  const selected = selectedMCPToken();
+  if (state.mcpTab === "stdio") {
+    const name = selected?.name || "";
+    $("mcp-snippet").value = JSON.stringify({
+      mcpServers: { cryptyd: { command: "cryptyd", args: name ? ["mcp", "--token-name", name] : ["mcp"] } },
+    }, null, 2);
+  } else {
+    $("mcp-snippet").value = JSON.stringify({
+      mcpServers: {
+        cryptyd: {
+          url: mcp.endpoint || "",
+          headers: { Authorization: "Bearer " + (selected?.token || mcp.token || "") },
+        },
+      },
+    }, null, 2);
+  }
   document.querySelectorAll(".mcp-tab").forEach(btn => btn.classList.toggle("active", btn.dataset.mcpTab === state.mcpTab));
 }
 
@@ -544,11 +592,20 @@ async function loadActivity() {
   const q = new URLSearchParams({ level: $("log-level").value, q: $("log-q").value });
   const [logs, history] = await Promise.all([api("/api/logs?" + q), api("/api/history")]);
   $("log-list").innerHTML = (logs || []).slice().reverse().map(e =>
-    `<div class="log-item"><span class="lvl-${e.level}">${e.level}</span> ${fmtDate(e.time)} ${escapeHtml(e.message)}</div>`
+    `<div class="log-item">${mcpActorBadge(e)}<span class="lvl-${e.level}">${e.level}</span> ${fmtDate(e.time)} ${escapeHtml(e.message)}</div>`
   ).join("") || `<div class="muted">No log entries.</div>`;
   $("history-list").innerHTML = (history || []).slice().reverse().map(e =>
-    `<div class="log-item">${fmtDate(e.time)} · ${escapeHtml(e.action)} · ${escapeHtml(e.status)} · ${escapeHtml(e.detail || "")}</div>`
+    `<div class="log-item">${mcpActorBadge(e)}${fmtDate(e.time)} · ${escapeHtml(e.action)} · ${escapeHtml(e.status)} · ${escapeHtml(e.detail || "")}</div>`
   ).join("") || `<div class="muted">No orders yet.</div>`;
+}
+
+function mcpActorBadge(entry) {
+  if (!entry) return "";
+  if (entry.actor) return `<span class="mcp-badge">MCP: ${escapeHtml(entry.actor)}</span>`;
+  if (entry.source === "mcp" || String(entry.detail || entry.message || "").includes("MCP")) {
+    return `<span class="mcp-badge">MCP</span>`;
+  }
+  return "";
 }
 
 function workflowDetail(title, wf) {
@@ -683,20 +740,71 @@ $("rds-panel-cancel").addEventListener("click", () => $("rds-panel").classList.a
 $("rds-panel-save").addEventListener("click", saveRDSPanel);
 $("btn-save-settings").addEventListener("click", () => saveSettings().catch(err => alert(err.message)));
 $("mcp-save").addEventListener("click", () => saveMCPSettings().catch(err => alert(err.message)));
-$("mcp-reveal-token").addEventListener("click", () => {
-  state.mcpRevealed = !state.mcpRevealed;
-  $("mcp-token").type = state.mcpRevealed ? "text" : "password";
-  $("mcp-reveal-token").textContent = state.mcpRevealed ? "Hide" : "Reveal";
-});
 $("mcp-copy-endpoint").addEventListener("click", () => copyText($("mcp-endpoint").value, "Endpoint URL copied.").catch(err => alert(err.message)));
-$("mcp-copy-token").addEventListener("click", () => copyText($("mcp-token").value, "MCP token copied.").catch(err => alert(err.message)));
 $("mcp-copy-snippet").addEventListener("click", () => copyText($("mcp-snippet").value, "MCP client config copied.").catch(err => alert(err.message)));
-$("mcp-rotate-token").addEventListener("click", async () => {
-  if (!confirm("Regenerate the MCP Bearer token? Existing agent configs will stop working until they are updated.")) return;
+$("mcp-create-token").addEventListener("click", async () => {
+  const name = $("mcp-new-name").value.trim();
+  if (!name) { alert("Enter a token name."); return; }
   try {
-    state.mcp = await api("/api/mcp/rotate", { method: "POST" });
+    state.mcp = await api("/api/mcp/tokens", { method: "POST", body: JSON.stringify({ name }) });
+    $("mcp-new-name").value = "";
+    const created = (state.mcp.tokens || []).find(t => t.name === name);
+    if (created) state.mcpSelectedId = created.id;
     await loadMCPSettings();
-    $("mcp-save-result").textContent = "MCP token regenerated.";
+    $("mcp-save-result").textContent = `Created token ${name}.`;
+  } catch (err) { alert(err.message); }
+});
+$("mcp-token-list").addEventListener("click", async (ev) => {
+  const reveal = ev.target.closest("[data-token-reveal]");
+  const copy = ev.target.closest("[data-token-copy]");
+  const use = ev.target.closest("[data-token-use]");
+  const rename = ev.target.closest("[data-token-rename]");
+  const del = ev.target.closest("[data-token-delete]");
+  try {
+    if (reveal) {
+      const id = reveal.dataset.tokenReveal;
+      state.mcpRevealed[id] = !state.mcpRevealed[id];
+      renderMCPTokens();
+      return;
+    }
+    if (copy) {
+      const tok = (state.mcp?.tokens || []).find(t => t.id === copy.dataset.tokenCopy);
+      await copyText(tok?.token || "", "MCP token copied.");
+      return;
+    }
+    if (use) {
+      state.mcpSelectedId = use.dataset.tokenUse;
+      renderMCPTokens();
+      renderMCPSnippet();
+      $("mcp-save-result").textContent = "Client config updated for the selected token.";
+      return;
+    }
+    if (rename) {
+      const id = rename.dataset.tokenRename;
+      const input = document.querySelector(`[data-token-name="${id}"]`);
+      state.mcp = await api("/api/mcp/tokens/" + id, { method: "PUT", body: JSON.stringify({ name: input.value.trim() }) });
+      await loadMCPSettings();
+      $("mcp-save-result").textContent = "Token renamed.";
+      return;
+    }
+    if (del) {
+      if (!confirm("Delete / revoke this MCP token? Agents using it will stop working.")) return;
+      state.mcp = await api("/api/mcp/tokens/" + del.dataset.tokenDelete, { method: "DELETE" });
+      await loadMCPSettings();
+      $("mcp-save-result").textContent = "Token deleted.";
+    }
+  } catch (err) { alert(err.message); }
+});
+$("mcp-token-list").addEventListener("change", async (ev) => {
+  const toggle = ev.target.closest("[data-token-enabled]");
+  if (!toggle) return;
+  try {
+    state.mcp = await api("/api/mcp/tokens/" + toggle.dataset.tokenEnabled, {
+      method: "PUT",
+      body: JSON.stringify({ enabled: toggle.checked }),
+    });
+    await loadMCPSettings();
+    $("mcp-save-result").textContent = toggle.checked ? "Token enabled." : "Token disabled.";
   } catch (err) { alert(err.message); }
 });
 document.querySelectorAll(".mcp-tab").forEach(btn => btn.addEventListener("click", () => {

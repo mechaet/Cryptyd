@@ -117,14 +117,17 @@
                 <button type="button" class="btn" id="mcp-copy-endpoint">Copy</button>
               </div>
             </label>
-            <label>MCP Bearer token
-              <div class="row">
-                <input id="mcp-token" type="password" readonly />
-                <button type="button" class="btn" id="mcp-reveal-token">Reveal</button>
-                <button type="button" class="btn" id="mcp-copy-token">Copy</button>
-                <button type="button" class="btn" id="mcp-rotate-token">Regenerate Token</button>
-              </div>
-            </label>
+            <div class="mcp-tokens-head">
+              <h3>Bearer Tokens</h3>
+              <p class="muted small">Create named tokens for each agent or workflow. Disabled or deleted tokens are rejected with 401.</p>
+            </div>
+            <div class="row wrap mcp-create-row">
+              <label>Token name
+                <input id="mcp-new-name" placeholder="cursor-agent, ci-deployer, grok-bot" />
+              </label>
+              <button type="button" class="btn primary" id="mcp-create-token">Create Token</button>
+            </div>
+            <div id="mcp-token-list" class="mcp-token-list"></div>
             <div class="mcp-snippet-head">
               <div class="label">MCP client config</div>
               <div class="row wrap">
