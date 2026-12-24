@@ -13,13 +13,13 @@ import (
 	"strings"
 	"time"
 
-	"certpilot/internal/challenge/dns01"
-	"certpilot/internal/config"
-	"certpilot/internal/engine"
-	"certpilot/internal/logging"
-	"certpilot/internal/store"
-	"certpilot/internal/version"
-	"certpilot/internal/winsvc"
+	"cryptyd/internal/challenge/dns01"
+	"cryptyd/internal/config"
+	"cryptyd/internal/engine"
+	"cryptyd/internal/logging"
+	"cryptyd/internal/store"
+	"cryptyd/internal/version"
+	"cryptyd/internal/winsvc"
 )
 
 type Server struct {
@@ -81,7 +81,7 @@ func (s *Server) Shutdown() error {
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" {
-			token := r.Header.Get("X-CertPilot-Token")
+			token := r.Header.Get("X-Cryptyd-Token")
 			if token == "" {
 				if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 					token = strings.TrimPrefix(auth, "Bearer ")

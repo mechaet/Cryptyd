@@ -1,6 +1,6 @@
-# CertPilot
+# Cryptyd
 
-CertPilot is a Let's Encrypt ACME v2 client for Windows. It runs as a native Windows Service, answers HTTP-01 challenges, completes DNS-01 challenges through the Cloudflare API, and includes a desktop GUI for certificate management.
+Cryptyd is a Let's Encrypt ACME v2 client for Windows. It runs as a native Windows Service, answers HTTP-01 challenges, completes DNS-01 challenges through the Cloudflare API, and includes a desktop GUI for certificate management.
 
 ## Features
 
@@ -23,28 +23,28 @@ CertPilot is a Let's Encrypt ACME v2 client for Windows. It runs as a native Win
 
 ## Install
 
-1. Run `CertPilotSetup.exe` as Administrator, or copy `certpilot.exe` to a permanent folder.
+1. Run `CryptydSetup.exe` as Administrator, or copy `cryptyd.exe` to a permanent folder.
 2. Install and start the service:
 
 ```powershell
-.\certpilot.exe install
-.\certpilot.exe start
-.\certpilot.exe status
+.\cryptyd.exe install
+.\cryptyd.exe start
+.\cryptyd.exe status
 ```
 
 3. Open the GUI:
 
 ```powershell
-.\certpilot-gui.exe
+.\cryptyd-gui.exe
 ```
 
 or:
 
 ```powershell
-.\certpilot.exe gui
+.\cryptyd.exe gui
 ```
 
-The installer registers the `CertPilot` service, starts it, and creates Start Menu / Desktop shortcuts.
+The installer registers the `Cryptyd` service, starts it, and creates Start Menu / Desktop shortcuts.
 
 ## First-run workflow
 
@@ -63,15 +63,15 @@ Wildcard names automatically switch the challenge to DNS-01.
 
 | Command | Purpose |
 | --- | --- |
-| `certpilot.exe install` | Install the Windows service |
-| `certpilot.exe uninstall` | Remove the Windows service |
-| `certpilot.exe start` | Start the service |
-| `certpilot.exe stop` | Stop the service |
-| `certpilot.exe status` | Show service status |
-| `certpilot.exe run` | Run in the foreground |
-| `certpilot.exe gui` | Open the desktop GUI |
+| `cryptyd.exe install` | Install the Windows service |
+| `cryptyd.exe uninstall` | Remove the Windows service |
+| `cryptyd.exe start` | Start the service |
+| `cryptyd.exe stop` | Stop the service |
+| `cryptyd.exe status` | Show service status |
+| `cryptyd.exe run` | Run in the foreground |
+| `cryptyd.exe gui` | Open the desktop GUI |
 
-Data is stored in `%ProgramData%\CertPilot`. The management API listens only on `127.0.0.1:8447`.
+Data is stored in `%ProgramData%\Cryptyd`. The management API listens only on `127.0.0.1:8447`.
 
 ## Challenge notes
 

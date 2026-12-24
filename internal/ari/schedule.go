@@ -5,7 +5,7 @@ import (
 	"math/big"
 	"time"
 
-	"certpilot/internal/acme"
+	"cryptyd/internal/acme"
 )
 
 func RandomTimeInWindow(start, end time.Time) time.Time {

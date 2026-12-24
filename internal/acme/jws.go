@@ -13,7 +13,7 @@ import (
 	"hash"
 	"math/big"
 
-	certcrypto "certpilot/internal/crypto"
+	certcrypto "cryptyd/internal/crypto"
 )
 
 type jwsHeader struct {

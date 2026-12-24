@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"certpilot/internal/config"
+	"cryptyd/internal/config"
 )
 
 type Certificate struct {

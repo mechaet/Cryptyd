@@ -1,11 +1,11 @@
 const state = {
-  token: new URLSearchParams(location.search).get("token") || localStorage.getItem("certpilot.token") || "",
+  token: new URLSearchParams(location.search).get("token") || localStorage.getItem("cryptyd.token") || "",
   view: "dashboard",
   editing: null,
   certs: [],
 };
 
-if (state.token) localStorage.setItem("certpilot.token", state.token);
+if (state.token) localStorage.setItem("cryptyd.token", state.token);
 
 function applyTheme(theme) {
   const resolved = theme === "system"
@@ -13,16 +13,16 @@ function applyTheme(theme) {
     : theme;
   document.documentElement.setAttribute("data-theme", resolved);
   document.body.setAttribute("data-theme", resolved);
-  localStorage.setItem("certpilot.theme", theme);
+  localStorage.setItem("cryptyd.theme", theme);
 }
 
 function initTheme() {
-  const saved = localStorage.getItem("certpilot.theme");
+  const saved = localStorage.getItem("cryptyd.theme");
   applyTheme(saved || "system");
 }
 
 async function api(path, opts = {}) {
-  const headers = Object.assign({ "X-CertPilot-Token": state.token }, opts.headers || {});
+  const headers = Object.assign({ "X-Cryptyd-Token": state.token }, opts.headers || {});
   if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
   const res = await fetch(path, Object.assign({}, opts, { headers }));
   if (!res.ok) {
@@ -154,7 +154,7 @@ async function loadSettings() {
   $("set-fresh-key").checked = cfg.renewFreshKey !== false;
   $("set-keyalg").value = cfg.defaultKeyAlg || "ecdsa-p256";
   $("set-profile").value = cfg.defaultProfile || "auto";
-  $("svc-detail").textContent = `Service ${status.service?.name || "CertPilot"} · installed=${!!status.service?.installed} · running=${!!status.service?.running} · ${status.service?.state || ""}`;
+  $("svc-detail").textContent = `Service ${status.service?.name || "Cryptyd"} · installed=${!!status.service?.installed} · running=${!!status.service?.running} · ${status.service?.state || ""}`;
 }
 
 async function saveSettings() {
@@ -175,7 +175,7 @@ async function saveSettings() {
     defaultProfile: $("set-profile").value,
     apiBind: "127.0.0.1",
     apiPort: 8447,
-    theme: localStorage.getItem("certpilot.theme") || "system",
+    theme: localStorage.getItem("cryptyd.theme") || "system",
   };
   await api("/api/settings", { method: "PUT", body: JSON.stringify(body) });
   await loadSettings();
@@ -253,7 +253,7 @@ $("cert-rows").addEventListener("click", async (ev) => {
     if (btn.dataset.act === "revoke" && confirm("Revoke this certificate?")) {
       await api(`/api/certificates/${btn.dataset.id}/revoke`, { method: "POST", body: JSON.stringify({ reason: 0 }) });
     }
-    if (btn.dataset.act === "delete" && confirm("Delete this certificate from CertPilot?")) {
+    if (btn.dataset.act === "delete" && confirm("Delete this certificate from Cryptyd?")) {
       await api(`/api/certificates/${btn.dataset.id}`, { method: "DELETE" });
     }
     await refreshDashboard();

@@ -10,7 +10,7 @@ import (
 
 	pkcs12 "software.sslmate.com/src/go-pkcs12"
 
-	certcrypto "certpilot/internal/crypto"
+	certcrypto "cryptyd/internal/crypto"
 )
 
 type Artifacts struct {

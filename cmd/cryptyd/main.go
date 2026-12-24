@@ -10,13 +10,13 @@ import (
 	"strings"
 	"syscall"
 
-	"certpilot/internal/api"
-	"certpilot/internal/config"
-	"certpilot/internal/engine"
-	"certpilot/internal/logging"
-	"certpilot/internal/store"
-	"certpilot/internal/version"
-	"certpilot/internal/winsvc"
+	"cryptyd/internal/api"
+	"cryptyd/internal/config"
+	"cryptyd/internal/engine"
+	"cryptyd/internal/logging"
+	"cryptyd/internal/store"
+	"cryptyd/internal/version"
+	"cryptyd/internal/winsvc"
 )
 
 //go:embed all:web
@@ -48,16 +48,16 @@ func main() {
 		}
 	case "install":
 		must(winsvc.Install())
-		fmt.Println("CertPilot service installed")
+		fmt.Println("Cryptyd service installed")
 	case "uninstall":
 		must(winsvc.Uninstall())
-		fmt.Println("CertPilot service uninstalled")
+		fmt.Println("Cryptyd service uninstalled")
 	case "start":
 		must(winsvc.Start())
-		fmt.Println("CertPilot service started")
+		fmt.Println("Cryptyd service started")
 	case "stop":
 		must(winsvc.Stop())
-		fmt.Println("CertPilot service stopped")
+		fmt.Println("Cryptyd service stopped")
 	case "status":
 		st := winsvc.Status()
 		fmt.Printf("service=%s installed=%v running=%v state=%v\n", st["name"], st["installed"], st["running"], st["state"])
@@ -81,16 +81,16 @@ func printUsage() {
 	fmt.Printf(`%s %s — Let's Encrypt ACME v2 client for Windows
 
 Usage:
-  certpilot run         Run the service in the foreground
-  certpilot serve       Alias for run
-  certpilot service     Run under the Windows Service Control Manager
-  certpilot install     Install the Windows service
-  certpilot uninstall   Uninstall the Windows service
-  certpilot start       Start the Windows service
-  certpilot stop        Stop the Windows service
-  certpilot status      Show Windows service status
-  certpilot gui         Open the desktop GUI
-  certpilot version     Print version
+  cryptyd run         Run the service in the foreground
+  cryptyd serve       Alias for run
+  cryptyd service     Run under the Windows Service Control Manager
+  cryptyd install     Install the Windows service
+  cryptyd uninstall   Uninstall the Windows service
+  cryptyd start       Start the Windows service
+  cryptyd stop        Stop the Windows service
+  cryptyd status      Show Windows service status
+  cryptyd gui         Open the desktop GUI
+  cryptyd version     Print version
 `, version.Name, version.Version)
 }
 
@@ -122,10 +122,10 @@ func runUntil(stop <-chan struct{}) error {
 	}
 	log := logging.New()
 	eng := engine.New(st, log)
-	if v := os.Getenv("CERTPILOT_CLOUDFLARE_API"); v != "" {
+	if v := os.Getenv("CRYPTYD_CLOUDFLARE_API"); v != "" {
 		eng.CloudflareBase = v
 	}
-	if os.Getenv("CERTPILOT_SKIP_DNS_WAIT") == "1" {
+	if os.Getenv("CRYPTYD_SKIP_DNS_WAIT") == "1" {
 		eng.SkipDNSWait = true
 	}
 	eng.StartScheduler()
@@ -141,7 +141,7 @@ func runUntil(stop <-chan struct{}) error {
 		Store:  st,
 		Log:    log,
 		Web:    web,
-		Demo:   os.Getenv("CERTPILOT_DEMO") == "1",
+		Demo:   os.Getenv("CRYPTYD_DEMO") == "1",
 	}
 	if srv.Demo {
 		api.SeedDemo(st, log)

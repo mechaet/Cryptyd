@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"certpilot/internal/crypto"
+	"cryptyd/internal/crypto"
 )
 
 func TestExportPEMAndPFX(t *testing.T) {

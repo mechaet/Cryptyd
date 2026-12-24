@@ -49,7 +49,7 @@ func Default() Settings {
 }
 
 func DataDir() string {
-	if v := os.Getenv("CERTPILOT_DATA"); v != "" {
+	if v := os.Getenv("CRYPTYD_DATA"); v != "" {
 		return v
 	}
 	if runtime.GOOS == "windows" {
@@ -57,13 +57,13 @@ func DataDir() string {
 		if base == "" {
 			base = `C:\ProgramData`
 		}
-		return filepath.Join(base, "CertPilot")
+		return filepath.Join(base, "Cryptyd")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return filepath.Join(".", "data")
 	}
-	return filepath.Join(home, ".local", "share", "certpilot")
+	return filepath.Join(home, ".local", "share", "cryptyd")
 }
 
 func DirectoryURL(s Settings) string {

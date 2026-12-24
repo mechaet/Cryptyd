@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"certpilot/internal/version"
+	"cryptyd/internal/version"
 )
 
 type Client struct {

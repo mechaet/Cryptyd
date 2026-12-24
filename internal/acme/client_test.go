@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"certpilot/internal/crypto"
+	"cryptyd/internal/crypto"
 )
 
 func TestDirectoryDiscoveryAndAccount(t *testing.T) {

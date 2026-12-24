@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
-	"certpilot/internal/acme"
-	"certpilot/internal/ari"
-	"certpilot/internal/challenge/dns01"
-	"certpilot/internal/crypto"
-	"certpilot/internal/logging"
-	"certpilot/internal/store"
+	"cryptyd/internal/acme"
+	"cryptyd/internal/ari"
+	"cryptyd/internal/challenge/dns01"
+	"cryptyd/internal/crypto"
+	"cryptyd/internal/logging"
+	"cryptyd/internal/store"
 )
 
 type cfResolver struct{ mock *dns01.MockCloudflare }

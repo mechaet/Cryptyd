@@ -1,7 +1,7 @@
 package version
 
 const (
-	Name    = "CertPilot"
+	Name    = "Cryptyd"
 	Version = "1.0.0"
 )
 

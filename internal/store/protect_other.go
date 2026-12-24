@@ -14,7 +14,7 @@ import (
 )
 
 func keyPath() string {
-	return filepath.Join(os.TempDir(), "certpilot-dev.key")
+	return filepath.Join(os.TempDir(), "cryptyd-dev.key")
 }
 
 func loadOrCreateKey() ([]byte, error) {

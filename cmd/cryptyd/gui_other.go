@@ -9,8 +9,8 @@ import (
 	"runtime"
 	"time"
 
-	"certpilot/internal/config"
-	"certpilot/internal/store"
+	"cryptyd/internal/config"
+	"cryptyd/internal/store"
 )
 
 func openGUI() error {

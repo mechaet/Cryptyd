@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"certpilot/internal/config"
-	"certpilot/internal/store"
+	"cryptyd/internal/config"
+	"cryptyd/internal/store"
 )
 
 func openGUI() error {
@@ -71,7 +71,7 @@ func findEdge() string {
 func selfPath() string {
 	p, err := os.Executable()
 	if err != nil {
-		return "certpilot.exe"
+		return "cryptyd.exe"
 	}
 	return p
 }

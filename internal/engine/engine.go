@@ -11,15 +11,15 @@ import (
 	"sync"
 	"time"
 
-	"certpilot/internal/acme"
-	"certpilot/internal/ari"
-	"certpilot/internal/challenge/dns01"
-	"certpilot/internal/challenge/http01"
-	"certpilot/internal/config"
-	certcrypto "certpilot/internal/crypto"
-	"certpilot/internal/deploy"
-	"certpilot/internal/logging"
-	"certpilot/internal/store"
+	"cryptyd/internal/acme"
+	"cryptyd/internal/ari"
+	"cryptyd/internal/challenge/dns01"
+	"cryptyd/internal/challenge/http01"
+	"cryptyd/internal/config"
+	certcrypto "cryptyd/internal/crypto"
+	"cryptyd/internal/deploy"
+	"cryptyd/internal/logging"
+	"cryptyd/internal/store"
 )
 
 type Engine struct {
@@ -392,7 +392,7 @@ func (e *Engine) issueOnce(ctx context.Context, cert *store.Certificate, cfg con
 	_ = e.Store.PutCert(cert)
 
 	if cert.InstallStore {
-		name := "CertPilot: " + strings.Join(cert.Hostnames, ", ")
+		name := "Cryptyd: " + strings.Join(cert.Hostnames, ", ")
 		if err := deploy.InstallWindowsStore(art.PFXPath, art.PFXPassword, name); err != nil {
 			e.Log.Cert(cert.ID, "warn", "certificate store install: %v", err)
 		}
@@ -525,9 +525,9 @@ func (e *Engine) PersistAccountKID(env, kid string) {
 func (e *Engine) runHook(cert *store.Certificate, exportDir string) {
 	cmd := exec.Command(cert.Hook)
 	cmd.Env = append(os.Environ(),
-		"CERTPILOT_CERT_ID="+cert.ID,
-		"CERTPILOT_EXPORT_DIR="+exportDir,
-		"CERTPILOT_HOSTNAMES="+strings.Join(cert.Hostnames, ","),
+		"CRYPTYD_CERT_ID="+cert.ID,
+		"CRYPTYD_EXPORT_DIR="+exportDir,
+		"CRYPTYD_HOSTNAMES="+strings.Join(cert.Hostnames, ","),
 	)
 	out, err := cmd.CombinedOutput()
 	if err != nil {

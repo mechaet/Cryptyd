@@ -1,6 +1,6 @@
 # Let's Encrypt and ACME Compliance
 
-This document records how CertPilot implements the Let's Encrypt client requirements and the ACME standards those requirements rest on. Sources reviewed:
+This document records how Cryptyd implements the Let's Encrypt client requirements and the ACME standards those requirements rest on. Sources reviewed:
 
 - [Integration Guide](https://letsencrypt.org/docs/integration-guide/)
 - [Rate Limits](https://letsencrypt.org/docs/rate-limits/)
@@ -27,8 +27,8 @@ Both directories currently advertise `renewalInfo`, `meta.termsOfService`, and `
 | JWS | Account requests are signed with the persistent account key. `newAccount` and key-based revocation use the `jwk` header. All later requests use `kid`. Default account key is ECDSA P-256 (`ES256`). RSA account keys use `RS256`. |
 | POST-as-GET | Resource fetches send a signed POST with an empty payload (`payload: ""`), not `{}`. |
 | Replay-Nonce | Nonces are taken from `Replay-Nonce` response headers and from `HEAD newNonce` when the pool is empty. `urn:ietf:params:acme:error:badNonce` is retried automatically with a fresh nonce. |
-| User-Agent | `CertPilot/<version> (<os>/<arch>)` |
-| One account per environment | A single account key is stored per Staging, Production, or custom directory. CertPilot looks up an existing account with `onlyReturnExisting` before creating a new one. |
+| User-Agent | `Cryptyd/<version> (<os>/<arch>)` |
+| One account per environment | A single account key is stored per Staging, Production, or custom directory. Cryptyd looks up an existing account with `onlyReturnExisting` before creating a new one. |
 | Terms of service | `meta.termsOfService` is fetched from the directory and shown as a clickable link. Issuance is blocked until the operator sets `termsOfServiceAgreed`. |
 | Contact | Optional email is sent as `mailto:` on account creation. |
 | Authorization reuse | Authorizations already in `valid` status are not re-challenged. |
@@ -37,9 +37,9 @@ Both directories currently advertise `renewalInfo`, `meta.termsOfService`, and `
 | Wildcards | `*.example.com` is accepted only with DNS-01. HTTP-01 is rejected for wildcard identifiers, matching Let's Encrypt challenge rules. |
 | Profiles | Directory `meta.profiles` is read. A selected profile is sent as `profile` on `newOrder`. `auto` / `default` omits the field so Let's Encrypt can choose. |
 | Finalize | A CSR is generated for the requested SANs and posted to the order `finalize` URL. |
-| Certificate download | The issued chain is fetched with POST-as-GET. Intermediate changes are accepted from the downloaded chain; CertPilot does not pin intermediates. |
+| Certificate download | The issued chain is fetched with POST-as-GET. Intermediate changes are accepted from the downloaded chain; Cryptyd does not pin intermediates. |
 | Revocation | `revokeCert` is implemented with RFC 5280 reason codes. The GUI defaults to unspecified (`0`). Operators should use `keyCompromise` (1), `superseded` (4), or `cessationOfOperation` (5) when those reasons apply. |
-| Errors | ACME problem documents are surfaced to logs and the GUI. Boulder currently omits the account `orders` field and does not implement pre-authorization; CertPilot does not depend on either. |
+| Errors | ACME problem documents are surfaced to logs and the GUI. Boulder currently omits the account `orders` field and does not implement pre-authorization; Cryptyd does not depend on either. |
 
 ## Renewal: RFC 9773 ARI and Let's Encrypt timing
 
@@ -55,12 +55,12 @@ Both directories currently advertise `renewalInfo`, `meta.termsOfService`, and `
 
 ## Rate limits and retries
 
-CertPilot treats issuance failures as retryable operational events rather than fatal process errors.
+Cryptyd treats issuance failures as retryable operational events rather than fatal process errors.
 
 - HTTP 429 and 503 responses honor `Retry-After` when present.
 - Order, authorization, and challenge polling uses bounded backoff.
 - Staging is the default environment so operators can test without consuming production duplicate-certificate and registered-domain limits.
-- Account keys and issued certificates are stored durably under `%ProgramData%\CertPilot` so restarts do not create new accounts or reissue unnecessarily.
+- Account keys and issued certificates are stored durably under `%ProgramData%\Cryptyd` so restarts do not create new accounts or reissue unnecessarily.
 - ARI `replaces` is sent on renewal so Let's Encrypt can apply the ARI renewal exemption.
 
 Current Let's Encrypt production issuance limits that operators should keep in mind:
@@ -106,7 +106,7 @@ TLS-ALPN-01 is documented by Let's Encrypt but is not required for this client a
 
 ## Profiles
 
-CertPilot reads the live directory profile map rather than hardcoding availability. As of the December 2026 Let's Encrypt profiles documentation:
+Cryptyd reads the live directory profile map rather than hardcoding availability. As of the December 2026 Let's Encrypt profiles documentation:
 
 | Profile | Validity | Notes |
 | --- | --- | --- |

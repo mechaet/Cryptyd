@@ -12,8 +12,8 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-const ServiceName = "CertPilot"
-const DisplayName = "CertPilot ACME Service"
+const ServiceName = "Cryptyd"
+const DisplayName = "Cryptyd ACME Service"
 
 type Runner func(stop <-chan struct{}) error
 

@@ -1,4 +1,4 @@
-module certpilot
+module cryptyd
 
 go 1.22.2
 

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	certcrypto "certpilot/internal/crypto"
+	certcrypto "cryptyd/internal/crypto"
 )
 
 func mustSelfSignedChain(t *testing.T, key crypto.Signer) []byte {

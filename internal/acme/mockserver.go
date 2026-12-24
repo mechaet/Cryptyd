@@ -23,7 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	certcrypto "certpilot/internal/crypto"
+	certcrypto "cryptyd/internal/crypto"
 )
 
 // MockServer is an in-process RFC 8555 + ARI ACME server used by tests.
@@ -91,7 +91,7 @@ func NewMockServer() (*MockServer, error) {
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: "CertPilot Test CA"},
+		Subject:               pkix.Name{CommonName: "Cryptyd Test CA"},
 		NotBefore:             time.Now().Add(-time.Hour),
 		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,

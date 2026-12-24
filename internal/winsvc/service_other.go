@@ -4,7 +4,7 @@ package winsvc
 
 import "fmt"
 
-const ServiceName = "CertPilot"
+const ServiceName = "Cryptyd"
 
 type Runner func(stop <-chan struct{}) error
 
