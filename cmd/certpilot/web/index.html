@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CertPilot</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28"><rect x="3" y="8" width="26" height="18" rx="4" fill="currentColor" opacity=".18"/><path d="M8 16h16M8 21h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="23" cy="21" r="2.2" fill="currentColor"/></svg>
+        </div>
+        <div>
+          <div class="brand-name">CertPilot</div>
+          <div class="brand-sub">Let's Encrypt ACME client</div>
+        </div>
+      </div>
+      <nav class="nav">
+        <button class="nav-btn active" data-view="dashboard">Certificates</button>
+        <button class="nav-btn" data-view="settings">Settings</button>
+        <button class="nav-btn" data-view="activity">Activity</button>
+      </nav>
+      <div class="top-actions">
+        <span id="service-pill" class="pill">Service</span>
+        <button id="theme-toggle" class="icon-btn" title="Toggle light and dark mode" aria-label="Toggle light and dark mode">
+          <span class="theme-icon sun">☀</span>
+          <span class="theme-icon moon">☾</span>
+        </button>
+      </div>
+    </header>
+
+    <main>
+      <section id="view-dashboard" class="view active">
+        <div class="page-head">
+          <div>
+            <h1>Certificates</h1>
+            <p class="muted">Issue, renew, and deploy Let's Encrypt certificates from this Windows host.</p>
+          </div>
+          <button class="btn primary" id="btn-add">Add certificate</button>
+        </div>
+        <div class="stats" id="stats"></div>
+        <div class="card table-card">
+          <table>
+            <thead>
+              <tr>
+                <th>Hostnames</th>
+                <th>Challenge</th>
+                <th>Environment</th>
+                <th>Expiry</th>
+                <th>ARI</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="cert-rows"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="view-settings" class="view">
+        <div class="page-head">
+          <div>
+            <h1>Settings</h1>
+            <p class="muted">Account, challenge responders, Cloudflare, and renewal policy.</p>
+          </div>
+          <button class="btn primary" id="btn-save-settings">Save settings</button>
+        </div>
+        <div class="settings-grid">
+          <div class="card">
+            <h2>Let's Encrypt account</h2>
+            <label>Environment
+              <select id="set-env">
+                <option value="staging">Staging (recommended for testing)</option>
+                <option value="production">Production</option>
+                <option value="custom">Custom directory URL</option>
+              </select>
+            </label>
+            <label>Custom ACME directory URL
+              <input id="set-dir" placeholder="https://localhost:14000/dir" />
+            </label>
+            <label>Contact email (optional)
+              <input id="set-email" type="email" placeholder="admin@example.com" />
+            </label>
+            <div class="tos-box">
+              <div>
+                <div class="label">Terms of service</div>
+                <a id="tos-link" href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">View current subscriber agreement</a>
+              </div>
+              <label class="check"><input type="checkbox" id="set-tos" /> I agree to the Let's Encrypt terms of service</label>
+            </div>
+            <p class="muted small" id="account-kid"></p>
+          </div>
+          <div class="card">
+            <h2>HTTP-01 listener</h2>
+            <label>Bind address <input id="set-http-bind" /></label>
+            <label>Port <input id="set-http-port" type="number" /></label>
+            <p class="muted small">Default :80. Use another port when IIS or a reverse proxy forwards <code>/.well-known/acme-challenge/</code>.</p>
+          </div>
+          <div class="card">
+            <h2>Cloudflare DNS-01</h2>
+            <label>API token
+              <input id="set-cf-token" type="password" placeholder="Zone:Read, DNS:Edit" />
+            </label>
+            <label>Zone ID override (optional)
+              <input id="set-cf-zone" placeholder="Auto-discover from hostname" />
+            </label>
+            <div class="row">
+              <label>Propagation timeout (seconds) <input id="set-dns-timeout" type="number" /></label>
+              <label>Poll interval (seconds) <input id="set-dns-delay" type="number" /></label>
+            </div>
+            <button class="btn" id="btn-cf-test">Test Cloudflare connection</button>
+            <p class="muted small" id="cf-test-result"></p>
+          </div>
+          <div class="card">
+            <h2>Renewal policy</h2>
+            <label class="check"><input type="checkbox" id="set-ari" /> Poll ACME Renewal Information (ARI) at least twice daily</label>
+            <label class="check"><input type="checkbox" id="set-fresh-key" /> Generate a fresh private key on renewal</label>
+            <label>Default key algorithm
+              <select id="set-keyalg">
+                <option value="ecdsa-p256">ECDSA P-256</option>
+                <option value="ecdsa-p384">ECDSA P-384</option>
+                <option value="rsa-2048">RSA 2048</option>
+                <option value="rsa-4096">RSA 4096</option>
+              </select>
+            </label>
+            <label>Default ACME profile
+              <select id="set-profile">
+                <option value="auto">Auto / directory default</option>
+                <option value="classic">classic</option>
+                <option value="tlsserver">tlsserver</option>
+                <option value="shortlived">shortlived</option>
+              </select>
+            </label>
+          </div>
+          <div class="card">
+            <h2>Windows service</h2>
+            <p id="svc-detail" class="muted"></p>
+            <div class="row wrap">
+              <button class="btn" data-svc="install">Install</button>
+              <button class="btn" data-svc="start">Start</button>
+              <button class="btn" data-svc="stop">Stop</button>
+              <button class="btn danger" data-svc="uninstall">Uninstall</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="view-activity" class="view">
+        <div class="page-head">
+          <div>
+            <h1>Activity & logs</h1>
+            <p class="muted">Live service logs and recent ACME order history.</p>
+          </div>
+        </div>
+        <div class="card">
+          <div class="row">
+            <select id="log-level">
+              <option value="all">All levels</option>
+              <option value="info">Info</option>
+              <option value="warn">Warn</option>
+              <option value="error">Error</option>
+            </select>
+            <input id="log-q" placeholder="Filter logs" />
+          </div>
+          <div id="log-list" class="log-list"></div>
+        </div>
+        <div class="card">
+          <h2>Order history</h2>
+          <div id="history-list" class="log-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-title">Add certificate</h2>
+        <button class="icon-btn" id="modal-close">✕</button>
+      </div>
+      <div class="modal-body">
+        <label>Friendly name <input id="cert-name" /></label>
+        <label>Hostnames / SANs
+          <textarea id="cert-hosts" rows="3" placeholder="example.com, www.example.com, *.example.com"></textarea>
+        </label>
+        <p class="hint" id="wildcard-hint" hidden>Wildcard names require DNS-01. HTTP-01 cannot validate wildcards.</p>
+        <label>Challenge
+          <select id="cert-challenge">
+            <option value="http-01">HTTP-01 (built-in listener)</option>
+            <option value="http-01-webroot">HTTP-01 (webroot)</option>
+            <option value="dns-01">DNS-01 via Cloudflare</option>
+          </select>
+        </label>
+        <label id="webroot-wrap" class="hidden">Webroot path <input id="cert-webroot" placeholder="C:\inetpub\wwwroot" /></label>
+        <div class="row">
+          <label>Key algorithm
+            <select id="cert-keyalg">
+              <option value="ecdsa-p256">ECDSA P-256</option>
+              <option value="ecdsa-p384">ECDSA P-384</option>
+              <option value="rsa-2048">RSA 2048</option>
+              <option value="rsa-4096">RSA 4096</option>
+            </select>
+          </label>
+          <label>ACME profile
+            <select id="cert-profile">
+              <option value="auto">Auto</option>
+              <option value="classic">classic</option>
+              <option value="tlsserver">tlsserver</option>
+              <option value="shortlived">shortlived</option>
+            </select>
+          </label>
+        </div>
+        <label>Environment
+          <select id="cert-env">
+            <option value="staging">Staging</option>
+            <option value="production">Production</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+        <label class="check"><input type="checkbox" id="cert-store" checked /> Install into Windows Certificate Store (LocalMachine\My)</label>
+        <label>PEM / PFX export directory <input id="cert-export" placeholder="C:\ProgramData\CertPilot\certs\..." /></label>
+        <label>Post-renewal hook <input id="cert-hook" placeholder="C:\scripts\reload-iis.ps1" /></label>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" id="modal-cancel">Cancel</button>
+        <button class="btn primary" id="modal-save">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="details" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2>Certificate details</h2>
+        <button class="icon-btn" id="details-close">✕</button>
+      </div>
+      <div class="modal-body" id="details-body"></div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

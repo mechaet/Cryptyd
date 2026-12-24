@@ -1,0 +1,535 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"certpilot/internal/challenge/dns01"
+	"certpilot/internal/config"
+	"certpilot/internal/engine"
+	"certpilot/internal/logging"
+	"certpilot/internal/store"
+	"certpilot/internal/version"
+	"certpilot/internal/winsvc"
+)
+
+type Server struct {
+	Engine *engine.Engine
+	Store  *store.Store
+	Log    *logging.Logger
+	Web    fs.FS
+	Demo   bool
+
+	httpServer *http.Server
+}
+
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/health", s.withAuth(s.handleHealth))
+	mux.HandleFunc("/api/status", s.withAuth(s.handleStatus))
+	mux.HandleFunc("/api/settings", s.withAuth(s.handleSettings))
+	mux.HandleFunc("/api/certificates", s.withAuth(s.handleCertificates))
+	mux.HandleFunc("/api/certificates/", s.withAuth(s.handleCertificate))
+	mux.HandleFunc("/api/logs", s.withAuth(s.handleLogs))
+	mux.HandleFunc("/api/history", s.withAuth(s.handleHistory))
+	mux.HandleFunc("/api/cloudflare/test", s.withAuth(s.handleCloudflareTest))
+	mux.HandleFunc("/api/account", s.withAuth(s.handleAccount))
+	mux.HandleFunc("/api/service", s.withAuth(s.handleService))
+	mux.HandleFunc("/api/demo/seed", s.withAuth(s.handleDemoSeed))
+	if s.Web != nil {
+		fileServer := http.FileServer(http.FS(s.Web))
+		mux.Handle("/", fileServer)
+	}
+	return mux
+}
+
+func (s *Server) ListenAndServe(bind string, port int) error {
+	if bind == "" {
+		bind = "127.0.0.1"
+	}
+	if bind != "127.0.0.1" && bind != "localhost" && bind != "::1" {
+		return fmt.Errorf("management API must bind to localhost")
+	}
+	addr := net.JoinHostPort(bind, fmt.Sprintf("%d", port))
+	s.httpServer = &http.Server{Addr: addr, Handler: s.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	s.Log.Info("management API listening on http://%s", addr)
+	return s.httpServer.Serve(ln)
+}
+
+func (s *Server) Shutdown() error {
+	if s.httpServer == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	return s.httpServer.Shutdown(ctx)
+}
+
+func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" {
+			token := r.Header.Get("X-CertPilot-Token")
+			if token == "" {
+				if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
+					token = strings.TrimPrefix(auth, "Bearer ")
+				}
+			}
+			if token == "" {
+				token = r.URL.Query().Get("token")
+			}
+			if token != s.Store.APIToken() {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": version.Name, "version": version.Version})
+}
+
+func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
+	certs := s.Store.ListCerts()
+	active, expiring, failed := 0, 0, 0
+	now := time.Now()
+	for _, c := range certs {
+		switch c.Status {
+		case "failed":
+			failed++
+		case "active":
+			active++
+			if !c.NotAfter.IsZero() && c.NotAfter.Sub(now) < 21*24*time.Hour {
+				expiring++
+			}
+		}
+	}
+	svc := winsvc.Status()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"name":         version.Name,
+		"version":      version.Version,
+		"service":      svc,
+		"active":       active,
+		"expiringSoon": expiring,
+		"failed":       failed,
+		"total":        len(certs),
+		"environment":  s.Store.Settings().Environment,
+	})
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg := s.Store.Settings()
+		masked := cfg
+		if masked.CloudflareToken != "" {
+			masked.CloudflareToken = "********"
+		}
+		writeJSON(w, http.StatusOK, masked)
+	case http.MethodPut, http.MethodPost:
+		var incoming config.Settings
+		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		cur := s.Store.Settings()
+		if incoming.CloudflareToken == "" || incoming.CloudflareToken == "********" {
+			incoming.CloudflareToken = cur.CloudflareToken
+		}
+		if incoming.APIPort == 0 {
+			incoming.APIPort = cur.APIPort
+		}
+		if incoming.APIBind == "" {
+			incoming.APIBind = cur.APIBind
+		}
+		incoming.AccountKIDStaging = cur.AccountKIDStaging
+		incoming.AccountKIDProd = cur.AccountKIDProd
+		incoming.AccountKIDCustom = cur.AccountKIDCustom
+		if incoming.TOSURL == "" {
+			incoming.TOSURL = cur.TOSURL
+		}
+		if err := s.Store.SaveSettings(incoming); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		s.Log.Info("settings updated")
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleCertificates(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, s.decorate(s.Store.ListCerts()))
+	case http.MethodPost:
+		var req certRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		cert, err := s.upsert("", req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusCreated, cert)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
+	path := strings.TrimPrefix(r.URL.Path, "/api/certificates/")
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if len(parts) == 0 || parts[0] == "" {
+		http.NotFound(w, r)
+		return
+	}
+	id := parts[0]
+	action := ""
+	if len(parts) > 1 {
+		action = parts[1]
+	}
+	cert, ok := s.Store.GetCert(id)
+	if !ok {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+		return
+	}
+	switch {
+	case action == "" && r.Method == http.MethodGet:
+		writeJSON(w, http.StatusOK, s.decorateOne(cert))
+	case action == "" && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		var req certRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		updated, err := s.upsert(id, req)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+	case action == "" && r.Method == http.MethodDelete:
+		_ = s.Store.DeleteCert(id)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case action == "issue" && r.Method == http.MethodPost:
+		go func() { _ = s.Engine.Issue(context.Background(), id, cert.Status == "active") }()
+		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
+	case action == "revoke" && r.Method == http.MethodPost:
+		var body struct {
+			Reason int `json:"reason"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := s.Engine.Revoke(r.Context(), id, body.Reason); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case action == "export" && r.Method == http.MethodGet:
+		s.handleExport(w, r, cert)
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleExport(w http.ResponseWriter, r *http.Request, cert *store.Certificate) {
+	kind := r.URL.Query().Get("file")
+	if kind == "" {
+		kind = "fullchain.pem"
+	}
+	allowed := map[string]bool{"fullchain.pem": true, "cert.pem": true, "privkey.pem": true, "chain.pem": true, "cert.pfx": true}
+	if !allowed[kind] {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid file"})
+		return
+	}
+	dir := s.Store.CertDir(cert.ID)
+	if cert.ExportDir != "" {
+		if _, err := os.Stat(filepath.Join(cert.ExportDir, kind)); err == nil {
+			dir = cert.ExportDir
+		}
+	}
+	path := filepath.Join(dir, kind)
+	f, err := os.Open(path)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "artifact not found"})
+		return
+	}
+	defer f.Close()
+	w.Header().Set("Content-Disposition", "attachment; filename="+kind)
+	_, _ = io.Copy(w, f)
+}
+
+func (s *Server) handleLogs(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.Log.Entries(r.URL.Query().Get("level"), r.URL.Query().Get("q")))
+}
+
+func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.Store.History())
+}
+
+func (s *Server) handleCloudflareTest(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Token string `json:"token"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	token := body.Token
+	if token == "" || token == "********" {
+		token = s.Store.Settings().CloudflareToken
+	}
+	client := dns01.NewClient(token, s.Engine.CloudflareBase)
+	zones, err := client.TestConnection(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "zones": zones})
+}
+
+func (s *Server) handleAccount(w http.ResponseWriter, r *http.Request) {
+	cfg := s.Store.Settings()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"environment": cfg.Environment,
+		"tosAgreed":   cfg.TOSAgreed,
+		"tosUrl":      cfg.TOSURL,
+		"email":       cfg.Email,
+		"kid":         accountKID(cfg),
+	})
+}
+
+func (s *Server) handleService(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, winsvc.Status())
+		return
+	}
+	var body struct {
+		Action string `json:"action"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	var err error
+	switch body.Action {
+	case "install":
+		err = winsvc.Install()
+	case "uninstall":
+		err = winsvc.Uninstall()
+	case "start":
+		err = winsvc.Start()
+	case "stop":
+		err = winsvc.Stop()
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "unknown action"})
+		return
+	}
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, winsvc.Status())
+}
+
+func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request) {
+	if !s.Demo {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "demo mode disabled"})
+		return
+	}
+	seedDemo(s.Store, s.Log)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type certRequest struct {
+	Name         string   `json:"name"`
+	Hostnames    []string `json:"hostnames"`
+	HostnamesRaw string   `json:"hostnamesRaw"`
+	Challenge    string   `json:"challenge"`
+	HTTPMode     string   `json:"httpMode"`
+	Webroot      string   `json:"webroot"`
+	KeyAlg       string   `json:"keyAlg"`
+	Profile      string   `json:"profile"`
+	Environment  string   `json:"environment"`
+	InstallStore bool     `json:"installStore"`
+	ExportDir    string   `json:"exportDir"`
+	Hook         string   `json:"hook"`
+}
+
+func (s *Server) upsert(id string, req certRequest) (*store.Certificate, error) {
+	hosts := req.Hostnames
+	if len(hosts) == 0 {
+		hosts = engine.ParseHostnames(req.HostnamesRaw)
+	}
+	if len(hosts) == 0 {
+		return nil, fmt.Errorf("at least one hostname is required")
+	}
+	cfg := s.Store.Settings()
+	var cert *store.Certificate
+	if id != "" {
+		existing, ok := s.Store.GetCert(id)
+		if !ok {
+			return nil, fmt.Errorf("not found")
+		}
+		cert = existing
+	} else {
+		cert = &store.Certificate{ID: store.NewID(), Status: "pending"}
+	}
+	cert.Hostnames = hosts
+	cert.Name = req.Name
+	if cert.Name == "" {
+		cert.Name = hosts[0]
+	}
+	cert.Challenge = req.Challenge
+	if cert.Challenge == "" {
+		cert.Challenge = "http-01"
+	}
+	for _, h := range hosts {
+		if strings.HasPrefix(h, "*.") {
+			cert.Challenge = "dns-01"
+		}
+	}
+	cert.HTTPMode = req.HTTPMode
+	if cert.HTTPMode == "" {
+		cert.HTTPMode = "standalone"
+	}
+	cert.Webroot = req.Webroot
+	cert.KeyAlg = req.KeyAlg
+	if cert.KeyAlg == "" {
+		cert.KeyAlg = cfg.DefaultKeyAlg
+	}
+	cert.Profile = req.Profile
+	if cert.Profile == "" {
+		cert.Profile = cfg.DefaultProfile
+	}
+	cert.Environment = req.Environment
+	if cert.Environment == "" {
+		cert.Environment = cfg.Environment
+	}
+	cert.DirectoryURL = config.DirectoryURL(cfg)
+	if cert.Environment == "custom" {
+		cert.DirectoryURL = cfg.DirectoryURL
+	}
+	cert.InstallStore = req.InstallStore
+	cert.ExportDir = req.ExportDir
+	cert.Hook = req.Hook
+	if err := s.Store.PutCert(cert); err != nil {
+		return nil, err
+	}
+	return cert, nil
+}
+
+func (s *Server) decorate(certs []*store.Certificate) []map[string]any {
+	out := make([]map[string]any, 0, len(certs))
+	for _, c := range certs {
+		out = append(out, s.decorateOne(c))
+	}
+	return out
+}
+
+func (s *Server) decorateOne(c *store.Certificate) map[string]any {
+	now := time.Now().UTC()
+	days := 0
+	if !c.NotAfter.IsZero() {
+		days = int(c.NotAfter.Sub(now).Hours() / 24)
+	}
+	ariStatus := "unavailable"
+	if !c.ARIWindowStart.IsZero() {
+		switch {
+		case now.Before(c.ARIWindowStart):
+			ariStatus = "scheduled"
+		case now.After(c.ARIWindowEnd):
+			ariStatus = "overdue"
+		default:
+			ariStatus = "in-window"
+		}
+	}
+	return map[string]any{
+		"id": c.ID, "name": c.Name, "hostnames": c.Hostnames, "challenge": c.Challenge,
+		"httpMode": c.HTTPMode, "webroot": c.Webroot, "keyAlg": c.KeyAlg, "profile": c.Profile,
+		"environment": c.Environment, "installStore": c.InstallStore, "exportDir": c.ExportDir,
+		"hook": c.Hook, "status": c.Status, "lastError": c.LastError, "notBefore": c.NotBefore,
+		"notAfter": c.NotAfter, "daysRemaining": days, "ariCertId": c.ARICertID,
+		"ariWindowStart": c.ARIWindowStart, "ariWindowEnd": c.ARIWindowEnd,
+		"ariExplanation": c.ARIExplanation, "ariStatus": ariStatus,
+		"scheduledRenewal": c.ScheduledRenewal, "failureCount": c.FailureCount,
+		"nextRetry": c.NextRetry, "createdAt": c.CreatedAt, "updatedAt": c.UpdatedAt,
+	}
+}
+
+func accountKID(cfg config.Settings) string {
+	switch cfg.Environment {
+	case "production":
+		return cfg.AccountKIDProd
+	case "custom":
+		return cfg.AccountKIDCustom
+	default:
+		return cfg.AccountKIDStaging
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func SeedDemo(st *store.Store, log *logging.Logger) {
+	seedDemo(st, log)
+}
+
+func seedDemo(st *store.Store, log *logging.Logger) {
+	now := time.Now().UTC()
+	samples := []*store.Certificate{
+		{
+			ID: "demo-www", Name: "www.example.com", Hostnames: []string{"www.example.com", "example.com"},
+			Challenge: "http-01", HTTPMode: "standalone", KeyAlg: "ecdsa-p256", Profile: "classic",
+			Environment: "production", Status: "active", InstallStore: true,
+			NotBefore: now.Add(-40 * 24 * time.Hour), NotAfter: now.Add(50 * 24 * time.Hour),
+			ARICertID:      "aYhba4dGQEHhs3uEe6CuLN4ByNQ.AIdlQyE",
+			ARIWindowStart: now.Add(10 * 24 * time.Hour), ARIWindowEnd: now.Add(12 * 24 * time.Hour),
+			ScheduledRenewal: now.Add(11 * 24 * time.Hour),
+		},
+		{
+			ID: "demo-api", Name: "api.example.com", Hostnames: []string{"api.example.com"},
+			Challenge: "dns-01", KeyAlg: "ecdsa-p384", Profile: "tlsserver",
+			Environment: "production", Status: "active",
+			NotBefore: now.Add(-30 * 24 * time.Hour), NotAfter: now.Add(15 * 24 * time.Hour),
+			ARIWindowStart: now.Add(-2 * time.Hour), ARIWindowEnd: now.Add(20 * time.Hour),
+			ScheduledRenewal: now.Add(6 * time.Hour),
+		},
+		{
+			ID: "demo-wild", Name: "*.shop.example.com", Hostnames: []string{"*.shop.example.com", "shop.example.com"},
+			Challenge: "dns-01", KeyAlg: "rsa-2048", Profile: "classic",
+			Environment: "staging", Status: "failed", LastError: "DNS-01 TXT record did not propagate before timeout",
+			FailureCount: 2, NextRetry: now.Add(10 * time.Minute),
+		},
+		{
+			ID: "demo-mail", Name: "mail.example.com", Hostnames: []string{"mail.example.com"},
+			Challenge: "http-01", HTTPMode: "webroot", Webroot: `C:\inetpub\wwwroot`,
+			KeyAlg: "rsa-4096", Profile: "shortlived", Environment: "staging", Status: "active",
+			NotBefore: now.Add(-3 * 24 * time.Hour), NotAfter: now.Add(3 * 24 * time.Hour),
+			ScheduledRenewal: now.Add(12 * time.Hour),
+		},
+	}
+	for _, c := range samples {
+		_ = st.PutCert(c)
+	}
+	_ = st.AddHistory(store.History{CertID: "demo-www", Action: "renew", Status: "success", Detail: "ARI renewal completed"})
+	_ = st.AddHistory(store.History{CertID: "demo-wild", Action: "issue", Status: "failed", Detail: "DNS-01 timeout"})
+	log.Info("demo data loaded")
+	log.Cert("demo-www", "info", "certificate active; ARI window starts in 10 days")
+	log.Cert("demo-api", "info", "renewal scheduled inside ARI suggestedWindow")
+	log.Cert("demo-wild", "error", "issuance failed: DNS-01 TXT record did not propagate before timeout")
+}
