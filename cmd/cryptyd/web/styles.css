@@ -165,6 +165,12 @@ h3 { margin: 0; }
 .log-item { padding: 8px 0; border-bottom: 1px solid var(--line); }
 .log-item .lvl-error { color: var(--bad); }
 .log-item .lvl-warn { color: var(--warn); }
+.mcp-card { grid-column: 1 / -1; }
+.mcp-card .row input { flex: 1; }
+.mcp-snippet-head { display: flex; justify-content: space-between; gap: 10px; align-items: end; margin: 8px 0; }
+.mcp-snippet-head .label { color: var(--muted); font-size: 13px; }
+.mcp-tab.active { background: var(--accent); color: white; border-color: transparent; }
+#mcp-snippet { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
 @media (max-width: 900px) {
   .stats, .settings-grid { grid-template-columns: 1fr; }
   .topbar { flex-wrap: wrap; }

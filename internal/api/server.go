@@ -18,6 +18,7 @@ import (
 	"cryptyd/internal/deploy"
 	"cryptyd/internal/engine"
 	"cryptyd/internal/logging"
+	"cryptyd/internal/mcp"
 	"cryptyd/internal/store"
 	"cryptyd/internal/version"
 	"cryptyd/internal/winsvc"
@@ -31,6 +32,9 @@ type Server struct {
 	Demo   bool
 
 	httpServer *http.Server
+	mcpServer  *mcp.Server
+	mcpHTTP    *http.Server
+	mcpAddr    string
 }
 
 func (s *Server) Handler() http.Handler {
@@ -48,6 +52,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/discovery/iis-sites", s.withAuth(s.handleIISDiscovery))
 	mux.HandleFunc("/api/discovery/test-ssh", s.withAuth(s.handleTestSSH))
 	mux.HandleFunc("/api/demo/seed", s.withAuth(s.handleDemoSeed))
+	mux.HandleFunc("/api/mcp", s.withAuth(s.handleMCPSettings))
+	mux.HandleFunc("/api/mcp/rotate", s.withAuth(s.handleMCPRotate))
+	mux.Handle("/mcp", s.mcpHandler())
 	if s.Web != nil {
 		fileServer := http.FileServer(http.FS(s.Web))
 		mux.Handle("/", fileServer)
@@ -69,16 +76,80 @@ func (s *Server) ListenAndServe(bind string, port int) error {
 		return err
 	}
 	s.Log.Info("management API listening on http://%s", addr)
+	if err := s.ReloadMCP(); err != nil {
+		s.Log.Warn("MCP listener: %v", err)
+	}
 	return s.httpServer.Serve(ln)
 }
 
 func (s *Server) Shutdown() error {
+	s.stopDedicatedMCP()
 	if s.httpServer == nil {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	return s.httpServer.Shutdown(ctx)
+}
+
+func (s *Server) mcpRuntime() *mcp.Server {
+	if s.mcpServer == nil {
+		s.mcpServer = mcp.New(s.Store, s.Log, s.Engine)
+		s.mcpServer.Demo = s.Demo
+		if s.Engine != nil {
+			s.mcpServer.Runner = s.Engine.Runner
+		}
+	}
+	return s.mcpServer
+}
+
+func (s *Server) mcpHandler() http.Handler {
+	return s.mcpRuntime().HTTPHandler()
+}
+
+func (s *Server) ReloadMCP() error {
+	cfg := s.Store.Settings()
+	bind := strings.TrimSpace(cfg.MCPBind)
+	if !cfg.MCPEnabled || bind == "" {
+		s.stopDedicatedMCP()
+		return nil
+	}
+	host, port, err := mcp.ParseBind(bind)
+	if err != nil {
+		return err
+	}
+	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
+	if s.mcpHTTP != nil && s.mcpAddr == addr {
+		return nil
+	}
+	s.stopDedicatedMCP()
+	mux := http.NewServeMux()
+	mux.Handle("/mcp", s.mcpHandler())
+	srv := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	s.mcpHTTP = srv
+	s.mcpAddr = addr
+	s.Log.Info("[MCP] dedicated listener on http://%s/mcp", addr)
+	go func() {
+		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
+			s.Log.Error("[MCP] dedicated listener stopped: %v", err)
+		}
+	}()
+	return nil
+}
+
+func (s *Server) stopDedicatedMCP() {
+	if s.mcpHTTP == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = s.mcpHTTP.Shutdown(ctx)
+	s.mcpHTTP = nil
+	s.mcpAddr = ""
 }
 
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
@@ -162,11 +233,18 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		incoming.AccountKIDStaging = cur.AccountKIDStaging
 		incoming.AccountKIDProd = cur.AccountKIDProd
 		incoming.AccountKIDCustom = cur.AccountKIDCustom
+		incoming.MCPEnabled = cur.MCPEnabled
+		incoming.MCPBind = cur.MCPBind
+		incoming.MCPAllowPrivateKeyDelivery = cur.MCPAllowPrivateKeyDelivery
 		if incoming.TOSURL == "" {
 			incoming.TOSURL = cur.TOSURL
 		}
 		if err := s.Store.SaveSettings(incoming); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := s.ReloadMCP(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
 		s.Log.Info("settings updated")
@@ -406,6 +484,80 @@ func (s *Server) handleTestSSH(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleMCPSettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		writeJSON(w, http.StatusOK, s.mcpSettingsPayload())
+	case http.MethodPut, http.MethodPost:
+		var incoming struct {
+			Enabled                 *bool   `json:"enabled"`
+			Bind                    *string `json:"bind"`
+			AllowPrivateKeyDelivery *bool   `json:"allowPrivateKeyDelivery"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		cfg := s.Store.Settings()
+		if incoming.Enabled != nil {
+			cfg.MCPEnabled = *incoming.Enabled
+		}
+		if incoming.Bind != nil {
+			cfg.MCPBind = strings.TrimSpace(*incoming.Bind)
+		}
+		if incoming.AllowPrivateKeyDelivery != nil {
+			cfg.MCPAllowPrivateKeyDelivery = *incoming.AllowPrivateKeyDelivery
+		}
+		if cfg.MCPBind != "" {
+			if _, _, err := mcp.ParseBind(cfg.MCPBind); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		if err := s.Store.SaveSettings(cfg); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := s.ReloadMCP(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		s.Log.Info("[MCP] settings updated")
+		writeJSON(w, http.StatusOK, s.mcpSettingsPayload())
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleMCPRotate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if _, err := s.Store.RotateMCPToken(); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	s.Log.Info("[MCP] bearer token regenerated")
+	writeJSON(w, http.StatusOK, s.mcpSettingsPayload())
+}
+
+func (s *Server) mcpSettingsPayload() map[string]any {
+	cfg := s.Store.Settings()
+	token := s.Store.MCPToken()
+	endpoint := mcp.EndpointURL(cfg)
+	return map[string]any{
+		"enabled":                 cfg.MCPEnabled,
+		"bind":                    cfg.MCPBind,
+		"allowPrivateKeyDelivery": cfg.MCPAllowPrivateKeyDelivery,
+		"endpoint":                endpoint,
+		"token":                   token,
+		"sharedListener":          strings.TrimSpace(cfg.MCPBind) == "",
+		"httpConfig":              mcp.ClientConfigHTTP(endpoint, token),
+		"stdioConfig":             mcp.ClientConfigStdio(),
+	}
 }
 
 func (s *Server) handleDemoSeed(w http.ResponseWriter, r *http.Request) {

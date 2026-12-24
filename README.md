@@ -88,6 +88,61 @@ Data is stored in `%ProgramData%\Cryptyd`. The management API listens only on `1
 - DNS-01 creates `_acme-challenge.<name>` TXT records with TTL 60, waits for propagation, then deletes the records even if validation fails.
 - Let's Encrypt staging is the correct environment for testing. Staging certificates are not publicly trusted.
 
+## MCP Server (Agentic Workflows)
+
+Cryptyd includes a built-in Model Context Protocol server so Cursor, Claude Desktop, and other agents can request, inspect, renew, and post-process certificates through the Windows service.
+
+The MCP endpoint speaks JSON-RPC 2.0 over Streamable HTTP (`2025-03-26`) at `/mcp`. By default it shares the local management listener at `http://127.0.0.1:8447/mcp`. Every `/mcp` request requires `Authorization: Bearer <mcp_token>`. The MCP token is separate from the GUI/API token and can be regenerated from **Settings → MCP Server**.
+
+Optional dedicated bind addresses such as `0.0.0.0:8448` or a Tailscale/LAN IP can be set in the same Settings card. Keep the Bearer token secret if you expose MCP beyond loopback.
+
+Local clients can also launch the stdio bridge:
+
+```bash
+cryptyd mcp
+```
+
+Streamable HTTP client config:
+
+```json
+{
+  "mcpServers": {
+    "cryptyd": {
+      "url": "http://127.0.0.1:8447/mcp",
+      "headers": {
+        "Authorization": "Bearer <mcp_token>"
+      }
+    }
+  }
+}
+```
+
+Stdio client config:
+
+```json
+{
+  "mcpServers": {
+    "cryptyd": {
+      "command": "cryptyd",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Tools
+
+- `request_certificate` — idempotent deliver-existing-or-issue-new. If a managed certificate already covers the requested domains and is valid, Cryptyd returns it with `status: "existing"` and `reused: true` without contacting Let's Encrypt. Expired certificates, certificates due for renewal, or `force_renew: true` are renewed. New domains are issued immediately.
+- `list_certificates`, `get_certificate`, `renew_certificate`, `run_post_processing`, `delete_certificate`, `list_iis_sites`, `get_service_status`
+
+Read-only resources: `cryptyd://status`, `cryptyd://certificates`, and `cryptyd://certificates/{id}`.
+
+### Security
+
+- MCP never returns Cloudflare API tokens, SSH private keys, SSH passphrases, PFX passwords, or admin/API tokens.
+- Private key PEM delivery is off by default. An agent must pass `include_private_key: true` **and** an administrator must enable **Allow private key delivery over MCP** in Settings.
+- Certificate resources include the public PEM chain only.
+
 ## Build from source
 
 ```bash

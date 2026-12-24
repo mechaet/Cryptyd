@@ -8,6 +8,9 @@ const state = {
   rdsDraft: null,
   linuxDraft: null,
   discoveredSites: [],
+  mcp: null,
+  mcpTab: "http",
+  mcpRevealed: false,
 };
 
 if (state.token) localStorage.setItem("cryptyd.token", state.token);
@@ -475,6 +478,42 @@ async function loadSettings() {
   $("set-keyalg").value = cfg.defaultKeyAlg || "ecdsa-p256";
   $("set-profile").value = cfg.defaultProfile || "auto";
   $("svc-detail").textContent = `Service ${status.service?.name || "Cryptyd"} · installed=${!!status.service?.installed} · running=${!!status.service?.running} · ${status.service?.state || ""}`;
+  await loadMCPSettings();
+}
+
+async function loadMCPSettings() {
+  const mcp = await api("/api/mcp");
+  state.mcp = mcp;
+  $("mcp-enabled").checked = mcp.enabled !== false;
+  $("mcp-bind").value = mcp.bind || "";
+  $("mcp-allow-key").checked = !!mcp.allowPrivateKeyDelivery;
+  $("mcp-endpoint").value = mcp.endpoint || "";
+  $("mcp-token").value = mcp.token || "";
+  $("mcp-token").type = state.mcpRevealed ? "text" : "password";
+  $("mcp-reveal-token").textContent = state.mcpRevealed ? "Hide" : "Reveal";
+  renderMCPSnippet();
+}
+
+function renderMCPSnippet() {
+  const mcp = state.mcp || {};
+  $("mcp-snippet").value = state.mcpTab === "stdio" ? (mcp.stdioConfig || "") : (mcp.httpConfig || "");
+  document.querySelectorAll(".mcp-tab").forEach(btn => btn.classList.toggle("active", btn.dataset.mcpTab === state.mcpTab));
+}
+
+async function saveMCPSettings() {
+  const body = {
+    enabled: $("mcp-enabled").checked,
+    bind: $("mcp-bind").value.trim(),
+    allowPrivateKeyDelivery: $("mcp-allow-key").checked,
+  };
+  state.mcp = await api("/api/mcp", { method: "PUT", body: JSON.stringify(body) });
+  await loadMCPSettings();
+  $("mcp-save-result").textContent = "MCP settings saved and applied.";
+}
+
+async function copyText(value, okMsg) {
+  await navigator.clipboard.writeText(value || "");
+  $("mcp-save-result").textContent = okMsg;
 }
 
 async function saveSettings() {
@@ -643,6 +682,27 @@ $("rds-panel-close").addEventListener("click", () => $("rds-panel").classList.ad
 $("rds-panel-cancel").addEventListener("click", () => $("rds-panel").classList.add("hidden"));
 $("rds-panel-save").addEventListener("click", saveRDSPanel);
 $("btn-save-settings").addEventListener("click", () => saveSettings().catch(err => alert(err.message)));
+$("mcp-save").addEventListener("click", () => saveMCPSettings().catch(err => alert(err.message)));
+$("mcp-reveal-token").addEventListener("click", () => {
+  state.mcpRevealed = !state.mcpRevealed;
+  $("mcp-token").type = state.mcpRevealed ? "text" : "password";
+  $("mcp-reveal-token").textContent = state.mcpRevealed ? "Hide" : "Reveal";
+});
+$("mcp-copy-endpoint").addEventListener("click", () => copyText($("mcp-endpoint").value, "Endpoint URL copied.").catch(err => alert(err.message)));
+$("mcp-copy-token").addEventListener("click", () => copyText($("mcp-token").value, "MCP token copied.").catch(err => alert(err.message)));
+$("mcp-copy-snippet").addEventListener("click", () => copyText($("mcp-snippet").value, "MCP client config copied.").catch(err => alert(err.message)));
+$("mcp-rotate-token").addEventListener("click", async () => {
+  if (!confirm("Regenerate the MCP Bearer token? Existing agent configs will stop working until they are updated.")) return;
+  try {
+    state.mcp = await api("/api/mcp/rotate", { method: "POST" });
+    await loadMCPSettings();
+    $("mcp-save-result").textContent = "MCP token regenerated.";
+  } catch (err) { alert(err.message); }
+});
+document.querySelectorAll(".mcp-tab").forEach(btn => btn.addEventListener("click", () => {
+  state.mcpTab = btn.dataset.mcpTab;
+  renderMCPSnippet();
+}));
 $("btn-cf-test").addEventListener("click", async () => {
   try {
     const res = await api("/api/cloudflare/test", { method: "POST", body: JSON.stringify({ token: $("set-cf-token").value }) });

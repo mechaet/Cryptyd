@@ -62,6 +62,7 @@ type Store struct {
 	certs    map[string]*Certificate
 	history  []History
 	apiToken string
+	mcpToken string
 }
 
 func Open(dir string) (*Store, error) {
@@ -75,12 +76,24 @@ func Open(dir string) (*Store, error) {
 	if err := s.load(); err != nil {
 		return nil, err
 	}
+	changed := false
 	if s.apiToken == "" {
 		tok, err := randomToken()
 		if err != nil {
 			return nil, err
 		}
 		s.apiToken = tok
+		changed = true
+	}
+	if s.mcpToken == "" {
+		tok, err := randomToken()
+		if err != nil {
+			return nil, err
+		}
+		s.mcpToken = tok
+		changed = true
+	}
+	if changed {
 		if err := s.saveLocked(); err != nil {
 			return nil, err
 		}
@@ -94,6 +107,26 @@ func (s *Store) APIToken() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.apiToken
+}
+
+func (s *Store) MCPToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mcpToken
+}
+
+func (s *Store) RotateMCPToken() (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tok, err := randomToken()
+	if err != nil {
+		return "", err
+	}
+	s.mcpToken = tok
+	if err := s.saveLocked(); err != nil {
+		return "", err
+	}
+	return tok, nil
 }
 
 func (s *Store) Settings() config.Settings {
@@ -193,6 +226,8 @@ type diskState struct {
 	Certificates     []*Certificate  `json:"certificates"`
 	History          []History       `json:"history"`
 	APIToken         string          `json:"apiToken"`
+	MCPToken         string          `json:"mcpToken,omitempty"`
+	MCPInitialized   bool            `json:"mcpInitialized,omitempty"`
 	CloudflareSecret string          `json:"cloudflareSecret,omitempty"`
 }
 
@@ -213,8 +248,12 @@ func (s *Store) load() error {
 		st.Settings = mergeDefaults(st.Settings)
 	}
 	s.settings = st.Settings
+	if !st.MCPInitialized {
+		s.settings.MCPEnabled = true
+	}
 	s.history = st.History
 	s.apiToken = st.APIToken
+	s.mcpToken = st.MCPToken
 	if st.CloudflareSecret != "" {
 		raw, err := base64.StdEncoding.DecodeString(st.CloudflareSecret)
 		if err == nil {
@@ -233,10 +272,12 @@ func (s *Store) load() error {
 
 func (s *Store) saveLocked() error {
 	st := diskState{
-		Settings:     s.settings,
-		History:      s.history,
-		APIToken:     s.apiToken,
-		Certificates: make([]*Certificate, 0, len(s.certs)),
+		Settings:       s.settings,
+		History:        s.history,
+		APIToken:       s.apiToken,
+		MCPToken:       s.mcpToken,
+		MCPInitialized: true,
+		Certificates:   make([]*Certificate, 0, len(s.certs)),
 	}
 	token := st.Settings.CloudflareToken
 	st.Settings.CloudflareToken = ""
@@ -268,6 +309,10 @@ func (s *Store) saveLocked() error {
 	}
 	tokenPath := filepath.Join(s.dir, "api.token")
 	if err := os.WriteFile(tokenPath, []byte(s.apiToken), 0o600); err != nil {
+		return err
+	}
+	mcpPath := filepath.Join(s.dir, "mcp.token")
+	if err := os.WriteFile(mcpPath, []byte(s.mcpToken), 0o600); err != nil {
 		return err
 	}
 	return restrictACL(s.dir)

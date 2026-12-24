@@ -29,6 +29,10 @@ type Settings struct {
 	AccountKIDProd    string `json:"accountKidProd,omitempty"`
 	AccountKIDCustom  string `json:"accountKidCustom,omitempty"`
 	AccountStatus     string `json:"accountStatus,omitempty"`
+
+	MCPEnabled                 bool   `json:"mcpEnabled"`
+	MCPBind                    string `json:"mcpBind"`
+	MCPAllowPrivateKeyDelivery bool   `json:"mcpAllowPrivateKeyDelivery"`
 }
 
 func Default() Settings {
@@ -45,6 +49,7 @@ func Default() Settings {
 		DefaultProfile: "auto",
 		RenewFreshKey:  true,
 		Theme:          "system",
+		MCPEnabled:     true,
 	}
 }
 

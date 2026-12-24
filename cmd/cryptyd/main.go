@@ -14,6 +14,7 @@ import (
 	"cryptyd/internal/config"
 	"cryptyd/internal/engine"
 	"cryptyd/internal/logging"
+	"cryptyd/internal/mcp"
 	"cryptyd/internal/store"
 	"cryptyd/internal/version"
 	"cryptyd/internal/winsvc"
@@ -66,6 +67,11 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+	case "mcp":
+		if err := runMCPStdio(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "version":
 		fmt.Printf("%s %s\n", version.Name, version.Version)
 	case "help", "-h", "--help":
@@ -90,8 +96,21 @@ Usage:
   cryptyd stop        Stop the Windows service
   cryptyd status      Show Windows service status
   cryptyd gui         Open the desktop GUI
+  cryptyd mcp         Run the MCP stdio bridge for local agent clients
   cryptyd version     Print version
 `, version.Name, version.Version)
+}
+
+func runMCPStdio() error {
+	st, err := store.Open(config.DataDir())
+	if err != nil {
+		return err
+	}
+	cfg := st.Settings()
+	if !cfg.MCPEnabled {
+		return fmt.Errorf("MCP server is disabled in Cryptyd settings")
+	}
+	return mcp.ProxyStdio(os.Stdin, os.Stdout, mcp.EndpointURL(cfg), st.MCPToken())
 }
 
 func runService() error {

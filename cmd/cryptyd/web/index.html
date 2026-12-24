@@ -101,6 +101,44 @@
             <label>Port <input id="set-http-port" type="number" /></label>
             <p class="muted small">Default :80. Use another port when IIS or a reverse proxy forwards <code>/.well-known/acme-challenge/</code>.</p>
           </div>
+          <div class="card mcp-card">
+            <h2>MCP Server</h2>
+            <p class="muted small">Let local or remote agents request, inspect, renew, and post-process certificates over Model Context Protocol.</p>
+            <label class="check"><input type="checkbox" id="mcp-enabled" checked /> Enable MCP server (loopback-ready by default)</label>
+            <label>Dedicated bind address
+              <input id="mcp-bind" placeholder="Blank shares 127.0.0.1:8447/mcp — or 0.0.0.0:8448" />
+            </label>
+            <p class="muted small">Leave blank to keep MCP on the local management listener. A custom bind such as <code>0.0.0.0:8448</code> or a Tailscale/LAN IP can expose MCP beyond this machine. Every request still requires the Bearer token below.</p>
+            <label class="check"><input type="checkbox" id="mcp-allow-key" /> Allow private key delivery over MCP</label>
+            <p class="muted small">Off by default. When enabled, agents that pass <code>include_private_key: true</code> can receive <code>private_key_pem</code>. Cloudflare tokens, SSH keys, passphrases, PFX passwords, and admin tokens are never returned.</p>
+            <label>MCP endpoint URL
+              <div class="row">
+                <input id="mcp-endpoint" readonly />
+                <button type="button" class="btn" id="mcp-copy-endpoint">Copy</button>
+              </div>
+            </label>
+            <label>MCP Bearer token
+              <div class="row">
+                <input id="mcp-token" type="password" readonly />
+                <button type="button" class="btn" id="mcp-reveal-token">Reveal</button>
+                <button type="button" class="btn" id="mcp-copy-token">Copy</button>
+                <button type="button" class="btn" id="mcp-rotate-token">Regenerate Token</button>
+              </div>
+            </label>
+            <div class="mcp-snippet-head">
+              <div class="label">MCP client config</div>
+              <div class="row wrap">
+                <button type="button" class="btn mcp-tab active" data-mcp-tab="http">Streamable HTTP</button>
+                <button type="button" class="btn mcp-tab" data-mcp-tab="stdio">cryptyd mcp stdio</button>
+                <button type="button" class="btn" id="mcp-copy-snippet">Copy</button>
+              </div>
+            </div>
+            <textarea id="mcp-snippet" rows="10" readonly></textarea>
+            <div class="row wrap">
+              <button type="button" class="btn primary" id="mcp-save">Save MCP settings</button>
+            </div>
+            <p class="muted small" id="mcp-save-result"></p>
+          </div>
           <div class="card">
             <h2>Cloudflare DNS-01</h2>
             <label>API token
