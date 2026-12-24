@@ -1,10 +1,12 @@
 # Cryptyd
 
 <p align="center">
-  <img src="assets/cryptyd-logo.png" alt="Cryptyd logo" width="160" height="160" />
+  <img src="assets/cryptyd-logo.png" alt="Cryptyd Logo" width="240" />
 </p>
 
 Cryptyd is a Let's Encrypt ACME v2 client for Windows. It runs as a native Windows Service, answers HTTP-01 challenges, completes DNS-01 challenges through the Cloudflare API, and includes a desktop GUI for certificate management.
+
+This software was built using **Grok Bot** and **Cursor**.
 
 ## Features
 
@@ -99,3 +101,7 @@ Cross-compilation produces Windows amd64 binaries without CGO.
 ## Compliance
 
 See [LETSENCRYPT_COMPLIANCE.md](LETSENCRYPT_COMPLIANCE.md) for the RFC 8555, RFC 9773, and Let's Encrypt integration requirements this client implements.
+
+## License
+
+This project is licensed under the **MIT License**. Copies of the original software and any modifications may be distributed freely, but they cannot be sold or otherwise exchanged for value without permission.
