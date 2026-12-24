@@ -1,5 +1,6 @@
 const state = {
   token: new URLSearchParams(location.search).get("token") || localStorage.getItem("cryptyd.token") || "",
+  actor: new URLSearchParams(location.search).get("actor") || localStorage.getItem("cryptyd.actor") || "",
   view: "dashboard",
   editing: null,
   certs: [],
@@ -15,6 +16,7 @@ const state = {
 };
 
 if (state.token) localStorage.setItem("cryptyd.token", state.token);
+if (state.actor) localStorage.setItem("cryptyd.actor", state.actor);
 
 function defaultIIS() {
   return {
@@ -90,6 +92,7 @@ function initTheme() {
 
 async function api(path, opts = {}) {
   const headers = Object.assign({ "X-Cryptyd-Token": state.token }, opts.headers || {});
+  if (state.actor) headers["X-Cryptyd-Actor"] = state.actor;
   if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
   const res = await fetch(path, Object.assign({}, opts, { headers }));
   if (!res.ok) {
@@ -594,18 +597,38 @@ async function loadActivity() {
   $("log-list").innerHTML = (logs || []).slice().reverse().map(e =>
     `<div class="log-item">${mcpActorBadge(e)}<span class="lvl-${e.level}">${e.level}</span> ${fmtDate(e.time)} ${escapeHtml(e.message)}</div>`
   ).join("") || `<div class="muted">No log entries.</div>`;
-  $("history-list").innerHTML = (history || []).slice().reverse().map(e =>
+  const qtext = ($("log-q").value || "").toLowerCase();
+  $("history-list").innerHTML = (history || []).slice().reverse().filter(e => {
+    if (!qtext) return true;
+    return [e.action, e.status, e.detail, e.actor, e.source, e.certId].some(v => String(v || "").toLowerCase().includes(qtext));
+  }).map(e =>
     `<div class="log-item">${mcpActorBadge(e)}${fmtDate(e.time)} · ${escapeHtml(e.action)} · ${escapeHtml(e.status)} · ${escapeHtml(e.detail || "")}</div>`
   ).join("") || `<div class="muted">No orders yet.</div>`;
 }
 
 function mcpActorBadge(entry) {
   if (!entry) return "";
-  if (entry.actor) return `<span class="mcp-badge">MCP: ${escapeHtml(entry.actor)}</span>`;
+  if (entry.source === "gui" && entry.actor) return `<span class="gui-badge">GUI: ${escapeHtml(entry.actor)}</span>`;
+  if (entry.source === "mcp" && entry.actor) return `<span class="mcp-badge">MCP: ${escapeHtml(entry.actor)}</span>`;
+  if (entry.source === "system") return `<span class="system-badge">System</span>`;
+  if (entry.actor && String(entry.detail || entry.message || "").includes("MCP")) {
+    return `<span class="mcp-badge">MCP: ${escapeHtml(entry.actor)}</span>`;
+  }
   if (entry.source === "mcp" || String(entry.detail || entry.message || "").includes("MCP")) {
     return `<span class="mcp-badge">MCP</span>`;
   }
   return "";
+}
+
+async function loadWhoami() {
+  try {
+    const who = await api("/api/whoami");
+    if (!state.actor && who?.username) {
+      state.actor = who.username;
+      localStorage.setItem("cryptyd.actor", state.actor);
+    }
+  } catch {}
+  if ($("gui-user-pill")) $("gui-user-pill").textContent = state.actor ? ("GUI: " + state.actor) : "GUI";
 }
 
 function workflowDetail(title, wf) {
@@ -846,5 +869,5 @@ $("log-level").addEventListener("change", loadActivity);
 $("log-q").addEventListener("input", loadActivity);
 
 initTheme();
-showView("dashboard");
+loadWhoami().finally(() => showView("dashboard"));
 setInterval(() => { if (state.view === "dashboard") refreshDashboard().catch(() => {}); }, 8000);

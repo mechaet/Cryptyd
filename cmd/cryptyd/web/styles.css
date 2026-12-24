@@ -182,10 +182,14 @@ h3 { margin: 0; }
 .mcp-token-card.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .mcp-token-meta { display: flex; flex-wrap: wrap; gap: 10px; color: var(--muted); font-size: 12px; }
 .mcp-token-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.mcp-badge {
+.mcp-badge, .gui-badge, .system-badge {
   display: inline-flex; padding: 2px 8px; border-radius: 999px; font-size: 11px;
-  background: var(--bg-muted); color: var(--accent); border: 1px solid var(--line); margin-right: 6px;
+  background: var(--bg-muted); border: 1px solid var(--line); margin-right: 6px;
 }
+.mcp-badge { color: var(--accent); }
+.gui-badge { color: #0f9d8a; }
+[data-theme="dark"] .gui-badge { color: #3dcec0; }
+.system-badge { color: var(--muted); }
 .mcp-status-on { color: var(--good); }
 .mcp-status-off { color: var(--bad); }
 @media (max-width: 900px) {

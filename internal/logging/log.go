@@ -58,12 +58,16 @@ func (l *Logger) Cert(certID, level, format string, args ...any) {
 }
 
 func (l *Logger) MCP(actor, actorID, certID, level, format string, args ...any) {
+	l.Actor("mcp", actor, actorID, certID, level, format, args...)
+}
+
+func (l *Logger) Actor(source, actor, actorID, certID, level, format string, args ...any) {
 	l.logEntry(Entry{
 		Time:    time.Now().UTC(),
 		Level:   level,
 		Message: fmt.Sprintf(format, args...),
 		CertID:  certID,
-		Source:  "mcp",
+		Source:  source,
 		Actor:   actor,
 		ActorID: actorID,
 	})
@@ -77,7 +81,7 @@ func (l *Logger) Entries(level, query string) []Entry {
 		if level != "" && level != "all" && e.Level != level {
 			continue
 		}
-		if query != "" && !containsFold(e.Message, query) && !containsFold(e.CertID, query) {
+		if query != "" && !containsFold(e.Message, query) && !containsFold(e.CertID, query) && !containsFold(e.Actor, query) && !containsFold(e.Source, query) {
 			continue
 		}
 		out = append(out, e)

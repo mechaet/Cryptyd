@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"cryptyd/internal/actor"
 	"cryptyd/internal/config"
 	"cryptyd/internal/deploy"
 	"cryptyd/internal/logging"
@@ -162,6 +163,11 @@ func (s *Server) initialize(params json.RawMessage) map[string]any {
 			"version": version.Version,
 		},
 	}
+}
+
+func (s *Server) runtimeContext(ctx context.Context) context.Context {
+	info := ActorFrom(ctx)
+	return actor.With(ctx, actor.Info{Source: "mcp", Name: info.Name, ID: info.ID})
 }
 
 func (s *Server) audit(ctx context.Context, certID, format string, args ...any) {

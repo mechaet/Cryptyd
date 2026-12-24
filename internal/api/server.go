@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"cryptyd/internal/actor"
 	"cryptyd/internal/challenge/dns01"
 	"cryptyd/internal/config"
 	"cryptyd/internal/deploy"
@@ -40,6 +41,8 @@ type Server struct {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.withAuth(s.handleHealth))
+	mux.HandleFunc("/api/whoami", s.withAuth(s.handleWhoami))
+	mux.HandleFunc("/api/session", s.withAuth(s.handleWhoami))
 	mux.HandleFunc("/api/status", s.withAuth(s.handleStatus))
 	mux.HandleFunc("/api/settings", s.withAuth(s.handleSettings))
 	mux.HandleFunc("/api/certificates", s.withAuth(s.handleCertificates))
@@ -170,6 +173,11 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}
+			name := actor.Sanitize(r.Header.Get("X-Cryptyd-Actor"))
+			if name == "" {
+				name = actor.CurrentUsername()
+			}
+			r = r.WithContext(actor.With(r.Context(), actor.Info{Source: "gui", Name: name}))
 		}
 		next(w, r)
 	}
@@ -177,6 +185,39 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "name": version.Name, "version": version.Version})
+}
+
+func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
+	info := actor.From(r.Context())
+	if info.Name == "" {
+		info = actor.Info{Source: "gui", Name: actor.CurrentUsername()}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"username": info.Name, "source": "gui"})
+}
+
+func (s *Server) guiActor(r *http.Request) actor.Info {
+	info := actor.From(r.Context())
+	if info.Name == "" {
+		info = actor.Info{Source: "gui", Name: actor.CurrentUsername()}
+	}
+	if info.Source == "" {
+		info.Source = "gui"
+	}
+	return info
+}
+
+func (s *Server) logGUI(r *http.Request, certID, action, detail string) {
+	info := s.guiActor(r)
+	msg := fmt.Sprintf("GUI · %s · %s", info.Name, detail)
+	if s.Log != nil {
+		s.Log.Actor("gui", info.Name, info.ID, certID, "info", "%s", msg)
+	}
+	if s.Store != nil {
+		_ = s.Store.AddHistory(store.History{
+			CertID: certID, Action: action, Status: "info", Detail: msg,
+			Source: "gui", Actor: info.Name, ActorID: info.ID,
+		})
+	}
 }
 
 func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
@@ -249,7 +290,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		s.Log.Info("settings updated")
+		s.logGUI(r, "", "settings", "settings updated")
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -271,6 +312,7 @@ func (s *Server) handleCertificates(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		s.logGUI(r, cert.ID, "create", "certificate created")
 		writeJSON(w, http.StatusCreated, cert)
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -308,14 +350,24 @@ func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
+		s.logGUI(r, id, "update", "certificate updated")
 		writeJSON(w, http.StatusOK, updated)
 	case action == "" && r.Method == http.MethodDelete:
 		_ = s.Store.DeleteCert(id)
+		s.logGUI(r, id, "delete", "certificate deleted")
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 	case action == "issue" && r.Method == http.MethodPost:
-		go func() { _ = s.Engine.Issue(context.Background(), id, cert.Status == "active") }()
+		renewal := cert.Status == "active"
+		detail := "certificate issue requested"
+		if renewal {
+			detail = "certificate renew requested"
+		}
+		s.logGUI(r, id, "issue", detail)
+		ctx := r.Context()
+		go func() { _ = s.Engine.Issue(ctx, id, renewal) }()
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 	case action == "deploy" && r.Method == http.MethodPost:
+		s.logGUI(r, id, "deploy", "post-processing requested")
 		result, err := s.Engine.Deploy(r.Context(), id)
 		if err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "result": result})
@@ -327,6 +379,7 @@ func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
 			Reason int `json:"reason"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		s.logGUI(r, id, "revoke", "certificate revoke requested")
 		if err := s.Engine.Revoke(r.Context(), id, body.Reason); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -386,9 +439,11 @@ func (s *Server) handleCloudflareTest(w http.ResponseWriter, r *http.Request) {
 	client := dns01.NewClient(token, s.Engine.CloudflareBase)
 	zones, err := client.TestConnection(r.Context())
 	if err != nil {
+		s.logGUI(r, "", "cloudflare-test", "Cloudflare connection test failed")
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	s.logGUI(r, "", "cloudflare-test", "Cloudflare connection test succeeded")
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "zones": zones})
 }
 
@@ -482,9 +537,11 @@ func (s *Server) handleTestSSH(w http.ResponseWriter, r *http.Request) {
 	}
 	result, err := deploy.TestLinuxSSH(r.Context(), target)
 	if err != nil {
+		s.logGUI(r, req.CertID, "ssh-test", "Linux SSH connection test failed")
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error(), "result": result})
 		return
 	}
+	s.logGUI(r, req.CertID, "ssh-test", "Linux SSH connection test succeeded")
 	writeJSON(w, http.StatusOK, result)
 }
 
@@ -526,7 +583,7 @@ func (s *Server) handleMCPSettings(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		s.Log.Info("[MCP] settings updated")
+		s.logGUI(r, "", "mcp-settings", "MCP server settings updated")
 		writeJSON(w, http.StatusOK, s.mcpSettingsPayload())
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -542,7 +599,7 @@ func (s *Server) handleMCPRotate(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
 	}
-	s.Log.Info("[MCP] bearer token regenerated")
+	s.logGUI(r, "", "mcp-token", "MCP bearer token regenerated")
 	writeJSON(w, http.StatusOK, s.mcpSettingsPayload())
 }
 
@@ -587,7 +644,7 @@ func (s *Server) handleMCPTokens(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
-	s.Log.Info("[MCP] created token %s", tok.Name)
+	s.logGUI(r, "", "mcp-token", "MCP token created: "+tok.Name)
 	writeJSON(w, http.StatusCreated, s.mcpSettingsPayload())
 }
 
@@ -619,14 +676,14 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		s.Log.Info("[MCP] updated token %s", id)
+		s.logGUI(r, "", "mcp-token", "MCP token updated")
 		writeJSON(w, http.StatusOK, s.mcpSettingsPayload())
 	case http.MethodDelete:
 		if err := s.Store.DeleteMCPToken(id); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		s.Log.Info("[MCP] deleted token %s", id)
+		s.logGUI(r, "", "mcp-token", "MCP token deleted")
 		writeJSON(w, http.StatusOK, s.mcpSettingsPayload())
 	default:
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -883,8 +940,8 @@ func seedDemo(st *store.Store, log *logging.Logger) {
 	for _, c := range samples {
 		_ = st.PutCert(c)
 	}
-	_ = st.AddHistory(store.History{CertID: "demo-www", Action: "renew", Status: "success", Detail: "ARI renewal completed"})
-	_ = st.AddHistory(store.History{CertID: "demo-wild", Action: "issue", Status: "failed", Detail: "DNS-01 timeout"})
+	_ = st.AddHistory(store.History{CertID: "demo-www", Action: "renew", Status: "success", Detail: "ARI renewal completed", Source: "system", Actor: "system"})
+	_ = st.AddHistory(store.History{CertID: "demo-wild", Action: "issue", Status: "failed", Detail: "DNS-01 timeout", Source: "system", Actor: "system"})
 	log.Info("demo data loaded")
 	log.Cert("demo-www", "info", "certificate active; ARI window starts in 10 days")
 	log.Cert("demo-api", "info", "renewal scheduled inside ARI suggestedWindow")

@@ -149,6 +149,8 @@ Read-only resources: `cryptyd://status`, `cryptyd://certificates`, and `cryptyd:
 - Named MCP tokens can be disabled or deleted independently. Disabled, deleted, missing, and unknown tokens receive `401 Unauthorized`.
 - Every MCP action is written to the Activity log with the calling token name, for example `MCP: cursor-agent`. Failed authentication attempts are logged without the raw Bearer secret.
 - Raw MCP token values are never written to Activity logs, MCP responses, or error messages.
+- GUI actions are attributed to the signed-in OS username, for example `GUI: DOMAIN\username`. `cryptyd-gui.exe` captures that username from the interactive desktop session and the management API records it on Activity and Order history. Background ARI and scheduled renewals are marked `System`.
+- API tokens, MCP Bearer tokens, SSH keys, passphrases, and PFX passwords are never written to Activity or Order history.
 
 ## Build from source
 

@@ -226,7 +226,7 @@ func (s *Server) toolRequestCertificate(ctx context.Context, args json.RawMessag
 	if s.Runtime == nil {
 		return nil, fmt.Errorf("certificate runtime is unavailable")
 	}
-	if err := s.Runtime.Issue(context.Background(), cert.ID, renewal && cert.Status == "active"); err != nil {
+	if err := s.Runtime.Issue(s.runtimeContext(ctx), cert.ID, renewal && cert.Status == "active"); err != nil {
 		updated, _ := s.Store.GetCert(cert.ID)
 		if updated != nil {
 			s.audit(ctx, cert.ID, "request_certificate issuance failed: %v", err)
@@ -438,7 +438,7 @@ func (s *Server) toolRenewCertificate(ctx context.Context, args json.RawMessage)
 	if s.Runtime == nil {
 		return nil, fmt.Errorf("certificate runtime is unavailable")
 	}
-	if err := s.Runtime.Issue(context.Background(), cert.ID, true); err != nil {
+	if err := s.Runtime.Issue(s.runtimeContext(ctx), cert.ID, true); err != nil {
 		return nil, err
 	}
 	updated, _ := s.Store.GetCert(cert.ID)
@@ -455,7 +455,7 @@ func (s *Server) toolRunPostProcessing(ctx context.Context, args json.RawMessage
 		return nil, fmt.Errorf("certificate runtime is unavailable")
 	}
 	s.audit(ctx, cert.ID, "run_post_processing")
-	result, err := s.Runtime.Deploy(context.Background(), cert.ID)
+	result, err := s.Runtime.Deploy(s.runtimeContext(ctx), cert.ID)
 	updated, _ := s.Store.GetCert(cert.ID)
 	out := map[string]any{
 		"id":      cert.ID,
@@ -482,7 +482,7 @@ func (s *Server) toolDeleteCertificate(ctx context.Context, args json.RawMessage
 		if s.Runtime == nil {
 			return nil, fmt.Errorf("certificate runtime is unavailable")
 		}
-		if err := s.Runtime.Revoke(context.Background(), cert.ID, 0); err != nil {
+		if err := s.Runtime.Revoke(s.runtimeContext(ctx), cert.ID, 0); err != nil {
 			return nil, err
 		}
 	}

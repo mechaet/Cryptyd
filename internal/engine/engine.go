@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cryptyd/internal/acme"
+	"cryptyd/internal/actor"
 	"cryptyd/internal/ari"
 	"cryptyd/internal/challenge/dns01"
 	"cryptyd/internal/challenge/http01"
@@ -99,7 +100,9 @@ func (e *Engine) tick() {
 			_ = e.Store.PutCert(cert)
 		}
 		if !cert.ScheduledRenewal.IsZero() && !now.Before(cert.ScheduledRenewal) && cert.Status != "issuing" {
-			go func(id string) { _ = e.Issue(context.Background(), id, true) }(cert.ID)
+			go func(id string) {
+				_ = e.Issue(actor.With(context.Background(), actor.System()), id, true)
+			}(cert.ID)
 		}
 	}
 }
@@ -109,13 +112,13 @@ func (e *Engine) refreshARI(cert *store.Certificate) {
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(actor.With(context.Background(), actor.System()), 30*time.Second)
 	defer cancel()
 	info, err := client.GetRenewalInfo(ctx, cert.ARICertID)
 	if err != nil {
 		cert.NextARICheck = time.Now().UTC().Add(6 * time.Hour)
 		_ = e.Store.PutCert(cert)
-		e.Log.Cert(cert.ID, "warn", "ARI check failed: %v", err)
+		e.logActor(ctx, cert.ID, "warn", "ARI check failed: %v", err)
 		return
 	}
 	cert.ARIWindowStart = info.SuggestedWindow.Start
@@ -128,7 +131,7 @@ func (e *Engine) refreshARI(cert *store.Certificate) {
 	}
 	cert.ScheduledRenewal = renewAt
 	_ = e.Store.PutCert(cert)
-	e.Log.Cert(cert.ID, "info", "ARI window %s .. %s; renewal scheduled %s", info.SuggestedWindow.Start.Format(time.RFC3339), info.SuggestedWindow.End.Format(time.RFC3339), renewAt.Format(time.RFC3339))
+	e.logActor(ctx, cert.ID, "info", "ARI window %s .. %s; renewal scheduled %s", info.SuggestedWindow.Start.Format(time.RFC3339), info.SuggestedWindow.End.Format(time.RFC3339), renewAt.Format(time.RFC3339))
 }
 
 func (e *Engine) Issue(ctx context.Context, certID string, renewal bool) error {
@@ -151,19 +154,19 @@ func (e *Engine) Issue(ctx context.Context, certID string, renewal bool) error {
 	}
 	cfg := e.Store.Settings()
 	if !cfg.TOSAgreed {
-		return e.fail(cert, fmt.Errorf("Let's Encrypt terms of service must be accepted"))
+		return e.fail(ctx, cert, fmt.Errorf("Let's Encrypt terms of service must be accepted"))
 	}
 	if err := validateHostnames(cert); err != nil {
-		return e.fail(cert, err)
+		return e.fail(ctx, cert, err)
 	}
 
 	cert.Status = "issuing"
 	cert.LastError = ""
 	_ = e.Store.PutCert(cert)
-	e.Log.Cert(cert.ID, "info", "starting issuance for %s", strings.Join(cert.Hostnames, ", "))
+	e.logActor(ctx, cert.ID, "info", "starting issuance for %s", strings.Join(cert.Hostnames, ", "))
 
 	if err := e.issueOnce(ctx, cert, cfg, renewal); err != nil {
-		return e.fail(cert, err)
+		return e.fail(ctx, cert, err)
 	}
 	return nil
 }
@@ -205,7 +208,7 @@ func (e *Engine) issueOnce(ctx context.Context, cert *store.Certificate, cfg con
 	}
 	cert.LastOrderURL = order.URL
 	_ = e.Store.PutCert(cert)
-	_ = e.Store.AddHistory(store.History{CertID: cert.ID, Action: actionName(renewal), Status: "pending", Detail: "order created", OrderURL: order.URL})
+	_ = e.Store.AddHistory(e.history(ctx, store.History{CertID: cert.ID, Action: actionName(renewal), Status: "pending", Detail: "order created", OrderURL: order.URL}))
 
 	accountKey := client.AccountKey
 	challengeType := "http-01"
@@ -395,8 +398,8 @@ func (e *Engine) issueOnce(ctx context.Context, cert *store.Certificate, cfg con
 	if err := e.applyPostProcessing(ctx, cert, art, exportDir); err != nil {
 		e.Log.Cert(cert.ID, "error", "post-processing completed with errors: %v", err)
 	}
-	_ = e.Store.AddHistory(store.History{CertID: cert.ID, Action: actionName(renewal), Status: "success", Detail: "certificate issued", OrderURL: order.URL})
-	e.Log.Cert(cert.ID, "info", "issued certificate expiring %s", cert.NotAfter.Format(time.RFC3339))
+	_ = e.Store.AddHistory(e.history(ctx, store.History{CertID: cert.ID, Action: actionName(renewal), Status: "success", Detail: "certificate issued", OrderURL: order.URL}))
+	e.logActor(ctx, cert.ID, "info", "issued certificate expiring %s", cert.NotAfter.Format(time.RFC3339))
 	e.refreshARI(cert)
 	return nil
 }
@@ -424,10 +427,14 @@ func (e *Engine) Deploy(ctx context.Context, certID string) (deploy.PipelineResu
 		return deploy.PipelineResult{}, err
 	}
 	if err := e.applyPostProcessing(ctx, cert, art, exportDir); err != nil {
+		_ = e.Store.AddHistory(e.history(ctx, store.History{CertID: certID, Action: "deploy", Status: "failed", Detail: err.Error()}))
+		e.logActor(ctx, certID, "error", "post-processing failed: %v", err)
 		updated, _ := e.Store.GetCert(certID)
 		result := pipelineResultFromCert(updated)
 		return result, err
 	}
+	_ = e.Store.AddHistory(e.history(ctx, store.History{CertID: certID, Action: "deploy", Status: "success", Detail: "post-processing completed"}))
+	e.logActor(ctx, certID, "info", "post-processing completed")
 	updated, _ := e.Store.GetCert(certID)
 	return pipelineResultFromCert(updated), nil
 }
@@ -537,20 +544,41 @@ func (e *Engine) Revoke(ctx context.Context, certID string, reason int) error {
 	}
 	cert.Status = "revoked"
 	_ = e.Store.PutCert(cert)
-	_ = e.Store.AddHistory(store.History{CertID: cert.ID, Action: "revoke", Status: "success", Detail: fmt.Sprintf("reason=%d", reason)})
-	e.Log.Cert(cert.ID, "info", "certificate revoked (reason %d)", reason)
+	_ = e.Store.AddHistory(e.history(ctx, store.History{CertID: cert.ID, Action: "revoke", Status: "success", Detail: fmt.Sprintf("reason=%d", reason)}))
+	e.logActor(ctx, cert.ID, "info", "certificate revoked (reason %d)", reason)
 	return nil
 }
 
-func (e *Engine) fail(cert *store.Certificate, err error) error {
+func (e *Engine) fail(ctx context.Context, cert *store.Certificate, err error) error {
 	cert.FailureCount++
 	cert.Status = "failed"
 	cert.LastError = err.Error()
 	cert.NextRetry = time.Now().UTC().Add(ari.Backoff(cert.FailureCount))
 	_ = e.Store.PutCert(cert)
-	_ = e.Store.AddHistory(store.History{CertID: cert.ID, Action: "issue", Status: "failed", Detail: err.Error()})
-	e.Log.Cert(cert.ID, "error", "issuance failed: %v (retry after %s)", err, ari.Backoff(cert.FailureCount))
+	_ = e.Store.AddHistory(e.history(ctx, store.History{CertID: cert.ID, Action: "issue", Status: "failed", Detail: err.Error()}))
+	e.logActor(ctx, cert.ID, "error", "issuance failed: %v (retry after %s)", err, ari.Backoff(cert.FailureCount))
 	return err
+}
+
+func (e *Engine) history(ctx context.Context, h store.History) store.History {
+	info := actor.From(ctx)
+	if info.Source == "" {
+		info = actor.System()
+	}
+	h.Source = info.Source
+	h.Actor = info.Name
+	h.ActorID = info.ID
+	return h
+}
+
+func (e *Engine) logActor(ctx context.Context, certID, level, format string, args ...any) {
+	info := actor.From(ctx)
+	if info.Source == "" {
+		info = actor.System()
+	}
+	if e.Log != nil {
+		e.Log.Actor(info.Source, info.Name, info.ID, certID, level, format, args...)
+	}
 }
 
 func (e *Engine) acmeClient(env, directoryURL string) (*acme.Client, error) {
