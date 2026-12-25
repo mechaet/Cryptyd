@@ -158,6 +158,24 @@ func (s *mockSSHServer) handleSession(channel ssh.Channel, requests <-chan *ssh.
 	}
 }
 
+func parseInstallDest(cmd string) (string, string) {
+	mode := "0644"
+	if i := strings.Index(cmd, "sudo install -m "); i >= 0 {
+		rest := cmd[i+len("sudo install -m "):]
+		fields := strings.Fields(rest)
+		if len(fields) > 0 {
+			mode = fields[0]
+		}
+	}
+	if i := strings.LastIndex(cmd, "sudo mv "); i >= 0 {
+		parts := splitQuoted(strings.TrimPrefix(cmd[i:], "sudo mv "))
+		if len(parts) == 2 {
+			return parts[1], mode
+		}
+	}
+	return "", mode
+}
+
 func (s *mockSSHServer) exec(cmd string, stdin io.Reader) (string, string, int) {
 	cmd = strings.TrimSpace(cmd)
 	switch {
@@ -165,6 +183,14 @@ func (s *mockSSHServer) exec(cmd string, stdin io.Reader) (string, string, int) 
 		return "", "", 0
 	case strings.HasPrefix(cmd, "command -v "):
 		return "/usr/sbin/apache2ctl\n/usr/sbin/nginx\n", "", 0
+	case strings.Contains(cmd, "umask 077") && strings.Contains(cmd, "mktemp"):
+		data, _ := io.ReadAll(stdin)
+		dest, mode := parseInstallDest(cmd)
+		if dest == "" {
+			return "", "bad install script", 1
+		}
+		s.Put(dest, mode, string(data))
+		return "", "", 0
 	case strings.HasPrefix(cmd, "cat > "):
 		dest := unquote(strings.TrimPrefix(cmd, "cat > "))
 		data, _ := io.ReadAll(stdin)

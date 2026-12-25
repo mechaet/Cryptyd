@@ -14,7 +14,18 @@ import (
 )
 
 func keyPath() string {
-	return filepath.Join(os.TempDir(), "cryptyd-dev.key")
+	base, err := os.UserConfigDir()
+	if err != nil || base == "" {
+		home, herr := os.UserHomeDir()
+		if herr != nil || home == "" {
+			base = "."
+		} else {
+			base = filepath.Join(home, ".config")
+		}
+	}
+	dir := filepath.Join(base, "cryptyd")
+	_ = os.MkdirAll(dir, 0o700)
+	return filepath.Join(dir, "cryptyd-dev.key")
 }
 
 func loadOrCreateKey() ([]byte, error) {

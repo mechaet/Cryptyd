@@ -15,12 +15,7 @@ func BuildRDSScript(cfg store.RDSWorkflow, pfxPath, password, thumbprint string)
 	if !cfg.GatewayEnabled() && !cfg.WebEnabled() && !cfg.RDRedirector && !cfg.RDPublishing {
 		return "", fmt.Errorf("select at least one Remote Desktop role")
 	}
-	broker := ""
-	if cfg.ConnectionBroker != "" {
-		broker = fmt.Sprintf("$broker = '%s'", escapePS(cfg.ConnectionBroker))
-	} else {
-		broker = "$broker = $null"
-	}
+	broker := cfg.ConnectionBroker
 	roles := []string{}
 	if cfg.GatewayEnabled() {
 		roles = append(roles, "RDGateway")
@@ -34,28 +29,28 @@ func BuildRDSScript(cfg store.RDSWorkflow, pfxPath, password, thumbprint string)
 	if cfg.RDPublishing {
 		roles = append(roles, "RDPublishing")
 	}
-	restart := "$false"
-	if cfg.ShouldRestartGateway() && cfg.GatewayEnabled() {
-		restart = "$true"
-	}
-	webFallback := "$false"
-	if cfg.WebEnabled() {
-		webFallback = "$true"
-	}
-	gatewayFallback := "$false"
-	if cfg.GatewayEnabled() {
-		gatewayFallback = "$true"
+	payload, err := psJSON(map[string]any{
+		"pfxPath": pfxPath, "pfxPassword": password, "thumb": strings.ToUpper(thumbprint),
+		"broker": broker, "roles": roles,
+		"restartGateway":  cfg.ShouldRestartGateway() && cfg.GatewayEnabled(),
+		"webFallback":     cfg.WebEnabled(),
+		"gatewayFallback": cfg.GatewayEnabled(),
+	})
+	if err != nil {
+		return "", err
 	}
 	return fmt.Sprintf(`
 $ErrorActionPreference = 'Stop'
-$pfxPath = '%s'
-$pfxPassword = '%s'
-$thumb = '%s'
-%s
-$roles = %s
-$restartGateway = %s
-$webFallback = %s
-$gatewayFallback = %s
+$cfg = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s')) | ConvertFrom-Json
+$pfxPath = [string]$cfg.pfxPath
+$pfxPassword = [string]$cfg.pfxPassword
+$thumb = [string]$cfg.thumb
+$broker = [string]$cfg.broker
+if (-not $broker) { $broker = $null }
+$roles = @($cfg.roles)
+$restartGateway = [bool]$cfg.restartGateway
+$webFallback = [bool]$cfg.webFallback
+$gatewayFallback = [bool]$cfg.gatewayFallback
 $pwd = ConvertTo-SecureString -String $pfxPassword -AsPlainText -Force
 
 function Set-CryptydRDCertificate([string]$role) {
@@ -124,7 +119,7 @@ if ($restartGateway) {
   Restart-Service -Name TSGateway -Force
   Write-Output 'Restarted TSGateway service'
 }
-`, escapePS(pfxPath), escapePS(password), escapePS(strings.ToUpper(thumbprint)), broker, psArray(roles), restart, webFallback, gatewayFallback), nil
+`, payload), nil
 }
 
 func DeployRDS(ctx context.Context, runner Runner, cfg store.RDSWorkflow, art *Artifacts) (string, error) {

@@ -2,6 +2,8 @@ package deploy
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"os/exec"
 	"runtime"
@@ -46,7 +48,22 @@ func runnerOrDefault(r Runner) Runner {
 }
 
 func escapePS(s string) string {
-	return strings.ReplaceAll(s, "'", "''")
+	replacer := strings.NewReplacer(
+		"'", "''",
+		"\u2018", "\u2018\u2018",
+		"\u2019", "\u2019\u2019",
+		"\u201A", "\u201A\u201A",
+		"\u201B", "\u201B\u201B",
+	)
+	return replacer.Replace(s)
+}
+
+func psJSON(v any) (string, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
 }
 
 func psArray(items []string) string {

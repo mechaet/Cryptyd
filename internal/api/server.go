@@ -36,11 +36,14 @@ type Server struct {
 	mcpServer  *mcp.Server
 	mcpHTTP    *http.Server
 	mcpAddr    string
+	authState  *authState
 }
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/health", s.withAuth(s.handleHealth))
+	mux.HandleFunc("/api/auth/code", s.withAuth(s.handleAuthCode))
+	mux.HandleFunc("/api/auth/exchange", s.handleAuthExchange)
 	mux.HandleFunc("/api/whoami", s.withAuth(s.handleWhoami))
 	mux.HandleFunc("/api/session", s.withAuth(s.handleWhoami))
 	mux.HandleFunc("/api/status", s.withAuth(s.handleStatus))
@@ -123,8 +126,12 @@ func (s *Server) ReloadMCP() error {
 	if err != nil {
 		return err
 	}
+	if err := mcp.ValidateMCPBind(bind, cfg.MCPTLSCertPath, cfg.MCPTLSKeyPath); err != nil {
+		return err
+	}
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
-	if s.mcpHTTP != nil && s.mcpAddr == addr {
+	tlsKey := cfg.MCPTLSCertPath + "|" + cfg.MCPTLSKeyPath
+	if s.mcpHTTP != nil && s.mcpAddr == addr+"|"+tlsKey {
 		return nil
 	}
 	s.stopDedicatedMCP()
@@ -136,11 +143,21 @@ func (s *Server) ReloadMCP() error {
 		return err
 	}
 	s.mcpHTTP = srv
-	s.mcpAddr = addr
-	s.Log.Info("[MCP] dedicated listener on http://%s/mcp", addr)
+	s.mcpAddr = addr + "|" + tlsKey
+	scheme := "http"
+	if cfg.MCPTLSCertPath != "" && cfg.MCPTLSKeyPath != "" && !mcp.IsLoopbackHost(host) {
+		scheme = "https"
+	}
+	s.Log.Info("[MCP] dedicated listener on %s://%s/mcp", scheme, addr)
 	go func() {
-		if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
-			s.Log.Error("[MCP] dedicated listener stopped: %v", err)
+		var serveErr error
+		if scheme == "https" {
+			serveErr = srv.ServeTLS(ln, cfg.MCPTLSCertPath, cfg.MCPTLSKeyPath)
+		} else {
+			serveErr = srv.Serve(ln)
+		}
+		if serveErr != nil && serveErr != http.ErrServerClosed {
+			s.Log.Error("[MCP] dedicated listener stopped: %v", serveErr)
 		}
 	}()
 	return nil
@@ -159,17 +176,14 @@ func (s *Server) stopDedicatedMCP() {
 
 func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" {
+		if strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/health" && r.URL.Path != "/api/auth/exchange" {
 			token := r.Header.Get("X-Cryptyd-Token")
 			if token == "" {
 				if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "Bearer ") {
 					token = strings.TrimPrefix(auth, "Bearer ")
 				}
 			}
-			if token == "" {
-				token = r.URL.Query().Get("token")
-			}
-			if token != s.Store.APIToken() {
+			if !tokenEqual(token, s.Store.APIToken()) && !s.sessionOK(r) {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}
@@ -363,7 +377,7 @@ func (s *Server) handleCertificate(w http.ResponseWriter, r *http.Request) {
 			detail = "certificate renew requested"
 		}
 		s.logGUI(r, id, "issue", detail)
-		ctx := r.Context()
+		ctx := context.WithoutCancel(r.Context())
 		go func() { _ = s.Engine.Issue(ctx, id, renewal) }()
 		writeJSON(w, http.StatusAccepted, map[string]any{"ok": true})
 	case action == "deploy" && r.Method == http.MethodPost:
@@ -554,6 +568,8 @@ func (s *Server) handleMCPSettings(w http.ResponseWriter, r *http.Request) {
 			Enabled                 *bool   `json:"enabled"`
 			Bind                    *string `json:"bind"`
 			AllowPrivateKeyDelivery *bool   `json:"allowPrivateKeyDelivery"`
+			TLSCertPath             *string `json:"tlsCertPath"`
+			TLSKeyPath              *string `json:"tlsKeyPath"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&incoming); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -569,8 +585,14 @@ func (s *Server) handleMCPSettings(w http.ResponseWriter, r *http.Request) {
 		if incoming.AllowPrivateKeyDelivery != nil {
 			cfg.MCPAllowPrivateKeyDelivery = *incoming.AllowPrivateKeyDelivery
 		}
+		if incoming.TLSCertPath != nil {
+			cfg.MCPTLSCertPath = strings.TrimSpace(*incoming.TLSCertPath)
+		}
+		if incoming.TLSKeyPath != nil {
+			cfg.MCPTLSKeyPath = strings.TrimSpace(*incoming.TLSKeyPath)
+		}
 		if cfg.MCPBind != "" {
-			if _, _, err := mcp.ParseBind(cfg.MCPBind); err != nil {
+			if err := mcp.ValidateMCPBind(cfg.MCPBind, cfg.MCPTLSCertPath, cfg.MCPTLSKeyPath); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
 			}
@@ -617,6 +639,8 @@ func (s *Server) mcpSettingsPayload() map[string]any {
 		"enabled":                 cfg.MCPEnabled,
 		"bind":                    cfg.MCPBind,
 		"allowPrivateKeyDelivery": cfg.MCPAllowPrivateKeyDelivery,
+		"tlsCertPath":             cfg.MCPTLSCertPath,
+		"tlsKeyPath":              cfg.MCPTLSKeyPath,
 		"endpoint":                endpoint,
 		"token":                   token,
 		"tokens":                  tokens,
@@ -657,8 +681,10 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPut, http.MethodPost:
 		var body struct {
-			Name    *string `json:"name"`
-			Enabled *bool   `json:"enabled"`
+			Name           *string  `json:"name"`
+			Enabled        *bool    `json:"enabled"`
+			Scopes         []string `json:"scopes"`
+			AllowedDomains []string `json:"allowedDomains"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
@@ -672,6 +698,26 @@ func (s *Server) handleMCPToken(w http.ResponseWriter, r *http.Request) {
 		}
 		if body.Enabled != nil {
 			if _, err := s.Store.SetMCPTokenEnabled(id, *body.Enabled); err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+				return
+			}
+		}
+		if body.Scopes != nil || body.AllowedDomains != nil {
+			curScopes := body.Scopes
+			curDomains := body.AllowedDomains
+			if curScopes == nil || curDomains == nil {
+				for _, tok := range s.Store.ListMCPTokens() {
+					if tok.ID == id {
+						if curScopes == nil {
+							curScopes = tok.Scopes
+						}
+						if curDomains == nil {
+							curDomains = tok.AllowedDomains
+						}
+					}
+				}
+			}
+			if _, err := s.Store.SetMCPTokenPolicy(id, curScopes, curDomains); err != nil {
 				writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 				return
 			}

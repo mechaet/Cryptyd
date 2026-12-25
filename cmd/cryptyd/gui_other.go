@@ -5,24 +5,17 @@ package main
 import (
 	"fmt"
 	"net"
-	"net/url"
 	"os/exec"
 	"runtime"
 	"time"
-
-	"cryptyd/internal/actor"
-	"cryptyd/internal/config"
-	"cryptyd/internal/store"
 )
 
 func openGUI() error {
-	st, err := store.Open(config.DataDir())
+	_ = waitForAPI(8447)
+	openURL, err := guiLaunchURL()
 	if err != nil {
 		return err
 	}
-	cfg := st.Settings()
-	openURL := fmt.Sprintf("http://127.0.0.1:%d/?token=%s&actor=%s", cfg.APIPort, url.QueryEscape(st.APIToken()), url.QueryEscape(actor.CurrentUsername()))
-	_ = waitForAPI(cfg.APIPort)
 	switch runtime.GOOS {
 	case "darwin":
 		return exec.Command("open", openURL).Start()

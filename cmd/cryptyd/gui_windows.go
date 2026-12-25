@@ -4,28 +4,28 @@ package main
 
 import (
 	"fmt"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"time"
 
-	"cryptyd/internal/actor"
 	"cryptyd/internal/config"
 	"cryptyd/internal/store"
 )
 
 func openGUI() error {
-	st, err := store.Open(config.DataDir())
-	if err != nil {
-		return err
+	cfgPort := 8447
+	if st, err := store.OpenReadOnly(config.DataDir()); err == nil {
+		cfgPort = st.Settings().APIPort
 	}
-	cfg := st.Settings()
-	openURL := fmt.Sprintf("http://127.0.0.1:%d/?token=%s&actor=%s", cfg.APIPort, url.QueryEscape(st.APIToken()), url.QueryEscape(actor.CurrentUsername()))
-	if err := waitForAPI(cfg.APIPort); err != nil {
+	if err := waitForAPI(cfgPort); err != nil {
 		// Try to start the service if the GUI is launched first.
 		_ = exec.Command(selfPath(), "start").Start()
-		_ = waitForAPI(cfg.APIPort)
+		_ = waitForAPI(cfgPort)
+	}
+	openURL, err := guiLaunchURL()
+	if err != nil {
+		return err
 	}
 	edge := findEdge()
 	if edge != "" {
@@ -40,7 +40,7 @@ func openGUI() error {
 func waitForAPI(port int) error {
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
-		st, err := store.Open(config.DataDir())
+		st, err := store.OpenReadOnly(config.DataDir())
 		if err == nil {
 			_ = st
 			conn, err := dialLocal(port)

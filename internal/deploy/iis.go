@@ -3,10 +3,45 @@ package deploy
 import (
 	"context"
 	"fmt"
+	"net"
 	"strings"
+	"unicode"
 
 	"cryptyd/internal/store"
 )
+
+func ValidateIISBindIP(ip string) error {
+	ip = strings.TrimSpace(ip)
+	if ip == "" || ip == "*" {
+		return nil
+	}
+	if net.ParseIP(ip) == nil {
+		return fmt.Errorf("bind_ip must be a real IP address or *")
+	}
+	return nil
+}
+
+func ValidateIISSiteName(name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return fmt.Errorf("IIS site name is required")
+	}
+	for _, r := range name {
+		if r < 32 || unicode.IsControl(r) {
+			return fmt.Errorf("IIS site name contains invalid characters")
+		}
+	}
+	return nil
+}
+
+func SiteNameAllowed(name string, discovered []IISSite) bool {
+	for _, site := range discovered {
+		if strings.EqualFold(site.Name, name) {
+			return true
+		}
+	}
+	return false
+}
 
 type IISBinding struct {
 	Protocol           string `json:"protocol"`
@@ -64,22 +99,35 @@ func BuildIISScript(cfg store.IISWorkflow, certHosts []string, pfxPath, password
 	if cfg.SNIEnabled() {
 		sni = 1
 	}
-	create := "$false"
-	if cfg.ShouldCreateBinding() {
-		create = "$true"
+	if err := ValidateIISBindIP(cfg.BindIP); err != nil {
+		return "", err
+	}
+	for _, site := range cfg.Sites {
+		if err := ValidateIISSiteName(site); err != nil {
+			return "", err
+		}
+	}
+	payload, err := psJSON(map[string]any{
+		"sites": cfg.Sites, "hostnames": hosts, "ip": cfg.BindIP, "port": cfg.Port,
+		"sni": sni, "create": cfg.ShouldCreateBinding(), "storeName": cfg.Store,
+		"thumb": strings.ToUpper(thumbprint), "pfxPath": pfxPath, "pfxPassword": password,
+	})
+	if err != nil {
+		return "", err
 	}
 	return fmt.Sprintf(`
 $ErrorActionPreference = 'Stop'
-$sites = %s
-$hostnames = %s
-$ip = '%s'
-$port = %d
-$sni = %d
-$create = %s
-$storeName = '%s'
-$thumb = '%s'
-$pfxPath = '%s'
-$pfxPassword = '%s'
+$cfg = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s')) | ConvertFrom-Json
+$sites = @($cfg.sites)
+$hostnames = @($cfg.hostnames)
+$ip = [string]$cfg.ip
+$port = [int]$cfg.port
+$sni = [int]$cfg.sni
+$create = [bool]$cfg.create
+$storeName = [string]$cfg.storeName
+$thumb = [string]$cfg.thumb
+$pfxPath = [string]$cfg.pfxPath
+$pfxPassword = [string]$cfg.pfxPassword
 
 function Import-CryptydCert {
   $pwd = ConvertTo-SecureString -String $pfxPassword -AsPlainText -Force
@@ -153,7 +201,7 @@ foreach ($site in $sites) {
     }
   }
 }
-`, psArray(cfg.Sites), psArray(hosts), escapePS(cfg.BindIP), cfg.Port, sni, create, escapePS(cfg.Store), escapePS(strings.ToUpper(thumbprint)), escapePS(pfxPath), escapePS(password)), nil
+`, payload), nil
 }
 
 func DeployIIS(ctx context.Context, runner Runner, cfg store.IISWorkflow, certHosts []string, art *Artifacts) (string, error) {

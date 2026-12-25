@@ -47,7 +47,7 @@ func (s *Server) authenticate(r *http.Request) (Actor, bool) {
 	if !ok {
 		return Actor{}, false
 	}
-	return Actor{ID: tok.ID, Name: tok.Name}, true
+	return Actor{ID: tok.ID, Name: tok.Name, Scopes: tok.Scopes, AllowedDomains: tok.AllowedDomains}, true
 }
 
 func (s *Server) handlePOST(w http.ResponseWriter, r *http.Request) {

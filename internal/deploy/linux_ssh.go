@@ -33,7 +33,7 @@ type linuxClient struct {
 
 func TestLinuxSSH(ctx context.Context, target store.LinuxSSHTarget) (SSHTestResult, error) {
 	target.Normalize()
-	cli, err := dialLinux(ctx, target)
+	cli, err := dialLinuxTest(ctx, target)
 	if err != nil {
 		return SSHTestResult{Message: err.Error()}, err
 	}
@@ -130,8 +130,8 @@ func deployLinuxTarget(ctx context.Context, target store.LinuxSSHTarget, fullcha
 		return "", target, err
 	}
 	defer cli.Close()
-	if target.HostFingerprint == "" && !target.InsecureSkipHostKey && target.KnownHostsPath == "" {
-		target.HostFingerprint = cli.fingerprint
+	if target.HostFingerprint == "" && target.KnownHostsPath == "" {
+		return "", target, fmt.Errorf("SSH host key is not pinned; run Test SSH connection, verify the SHA-256 fingerprint, and pin it before deployment")
 	}
 
 	var log bytes.Buffer
@@ -273,14 +273,30 @@ func reloadRemote(ctx context.Context, cli *linuxClient, target store.LinuxSSHTa
 }
 
 func dialLinux(ctx context.Context, target store.LinuxSSHTarget) (*linuxClient, error) {
+	return dialLinuxMode(ctx, target, false)
+}
+
+func dialLinuxTest(ctx context.Context, target store.LinuxSSHTarget) (*linuxClient, error) {
+	return dialLinuxMode(ctx, target, true)
+}
+
+func dialLinuxMode(ctx context.Context, target store.LinuxSSHTarget, observeOnly bool) (*linuxClient, error) {
+	if !observeOnly && target.HostFingerprint == "" && target.KnownHostsPath == "" && !target.InsecureSkipHostKey {
+		return nil, fmt.Errorf("SSH host key is not pinned; run Test SSH connection, verify the SHA-256 fingerprint, and pin it before deployment")
+	}
 	signer, err := loadSSHSigner(target)
 	if err != nil {
 		return nil, err
 	}
 	var seen string
-	hostKeyCallback, err := hostKeyCallback(target, &seen)
-	if err != nil {
-		return nil, err
+	var hostKeyCallback ssh.HostKeyCallback
+	if observeOnly && target.HostFingerprint == "" && target.KnownHostsPath == "" && !target.InsecureSkipHostKey {
+		hostKeyCallback = TestHostKeyCallback(&seen)
+	} else {
+		hostKeyCallback, err = hostKeyCallbackFn(target, &seen)
+		if err != nil {
+			return nil, err
+		}
 	}
 	cfg := &ssh.ClientConfig{
 		User:            target.Username,
@@ -336,8 +352,12 @@ func (c *linuxClient) run(ctx context.Context, cmd string) (string, error) {
 	}
 }
 
+func RemoteInstallScript(dest, mode string) string {
+	dir := path.Dir(dest)
+	return "umask 077 && tmp=$(mktemp) && trap 'rm -f \"$tmp\"' EXIT && cat > \"$tmp\" && sudo mkdir -p " + shellQuote(dir) + " && sudo install -m " + mode + " \"$tmp\" " + shellQuote(dest+".cryptyd.tmp") + " && sudo mv " + shellQuote(dest+".cryptyd.tmp") + " " + shellQuote(dest)
+}
+
 func (c *linuxClient) installFile(ctx context.Context, dest string, data []byte, mode string) error {
-	tmp := fmt.Sprintf("/tmp/cryptyd-%d-%s", time.Now().UnixNano(), path.Base(dest))
 	session, err := c.client.NewSession()
 	if err != nil {
 		return err
@@ -345,28 +365,11 @@ func (c *linuxClient) installFile(ctx context.Context, dest string, data []byte,
 	session.Stdin = bytes.NewReader(data)
 	var stderr bytes.Buffer
 	session.Stderr = &stderr
-	runErr := session.Run("cat > " + shellQuote(tmp))
+	runErr := session.Run(RemoteInstallScript(dest, mode))
 	_ = session.Close()
 	if runErr != nil {
-		return fmt.Errorf("upload temp file: %v: %s", runErr, strings.TrimSpace(stderr.String()))
+		return fmt.Errorf("upload file: %v: %s", runErr, strings.TrimSpace(stderr.String()))
 	}
-	dir := path.Dir(dest)
-	if dir != "" && dir != "." && dir != "/" {
-		if _, err := c.run(ctx, "sudo mkdir -p "+shellQuote(dir)); err != nil {
-			_, _ = c.run(ctx, "rm -f "+shellQuote(tmp))
-			return err
-		}
-	}
-	stage := dest + ".cryptyd.tmp"
-	if _, err := c.run(ctx, "sudo install -m "+mode+" "+shellQuote(tmp)+" "+shellQuote(stage)); err != nil {
-		_, _ = c.run(ctx, "rm -f "+shellQuote(tmp))
-		return err
-	}
-	if _, err := c.run(ctx, "sudo mv "+shellQuote(stage)+" "+shellQuote(dest)); err != nil {
-		_, _ = c.run(ctx, "rm -f "+shellQuote(tmp)+" "+shellQuote(stage))
-		return err
-	}
-	_, _ = c.run(ctx, "rm -f "+shellQuote(tmp))
 	if mode == "0600" {
 		if _, err := c.run(ctx, "sudo chmod 0600 "+shellQuote(dest)); err != nil {
 			return err
@@ -381,6 +384,9 @@ func loadSSHSigner(target store.LinuxSSHTarget) (ssh.Signer, error) {
 	case strings.TrimSpace(target.PrivateKeyInline) != "":
 		pemBytes = []byte(target.PrivateKeyInline)
 	case target.PrivateKeyPath != "":
+		if err := RejectUNCPath(target.PrivateKeyPath); err != nil {
+			return nil, err
+		}
 		data, err := os.ReadFile(target.PrivateKeyPath)
 		if err != nil {
 			return nil, fmt.Errorf("read private key: %w", err)
@@ -410,7 +416,7 @@ func loadSSHSigner(target store.LinuxSSHTarget) (ssh.Signer, error) {
 	return signer, nil
 }
 
-func hostKeyCallback(target store.LinuxSSHTarget, seen *string) (ssh.HostKeyCallback, error) {
+func hostKeyCallbackFn(target store.LinuxSSHTarget, seen *string) (ssh.HostKeyCallback, error) {
 	if target.InsecureSkipHostKey {
 		return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 			*seen = ssh.FingerprintSHA256(key)
@@ -438,11 +444,23 @@ func hostKeyCallback(target store.LinuxSSHTarget, seen *string) (ssh.HostKeyCall
 			return cb(hostname, remote, key)
 		}, nil
 	}
-	// Trust on first use: accept the presented key and pin its fingerprint.
+	return nil, fmt.Errorf("SSH host key is not pinned; run Test SSH connection, verify the SHA-256 fingerprint, and pin it before deployment")
+}
+
+// TestHostKeyCallback records the presented fingerprint so an administrator can pin it.
+func TestHostKeyCallback(seen *string) ssh.HostKeyCallback {
 	return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
 		*seen = ssh.FingerprintSHA256(key)
 		return nil
-	}, nil
+	}
+}
+
+func RejectUNCPath(p string) error {
+	p = strings.TrimSpace(p)
+	if strings.HasPrefix(p, `\\`) || strings.HasPrefix(p, "//") {
+		return fmt.Errorf("UNC paths are not allowed for SSH private keys")
+	}
+	return nil
 }
 
 func normalizeFingerprint(v string) string {

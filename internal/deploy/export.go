@@ -11,6 +11,7 @@ import (
 	pkcs12 "software.sslmate.com/src/go-pkcs12"
 
 	certcrypto "cryptyd/internal/crypto"
+	"cryptyd/internal/store"
 )
 
 type Artifacts struct {
@@ -79,6 +80,9 @@ func Export(dir string, chainPEM, keyPEM []byte, pfxPassword string) (*Artifacts
 		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(dir, "pfx.password"), []byte(pfxPassword), 0o600); err != nil {
+		return nil, err
+	}
+	if err := store.RestrictACL(dir); err != nil {
 		return nil, err
 	}
 	return art, nil

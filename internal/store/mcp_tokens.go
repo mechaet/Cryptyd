@@ -10,12 +10,83 @@ import (
 
 // MCPToken is a named Bearer credential for the MCP server.
 type MCPToken struct {
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	Token      string    `json:"token"`
-	Enabled    bool      `json:"enabled"`
-	CreatedAt  time.Time `json:"createdAt"`
-	LastUsedAt time.Time `json:"lastUsedAt,omitempty"`
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	Token          string    `json:"token"`
+	Enabled        bool      `json:"enabled"`
+	CreatedAt      time.Time `json:"createdAt"`
+	LastUsedAt     time.Time `json:"lastUsedAt,omitempty"`
+	Scopes         []string  `json:"scopes,omitempty"`
+	AllowedDomains []string  `json:"allowedDomains,omitempty"`
+}
+
+var FullMCPScopes = []string{"read", "issue", "deploy", "delete"}
+
+func NormalizeScopes(scopes []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, scope := range scopes {
+		scope = strings.ToLower(strings.TrimSpace(scope))
+		switch scope {
+		case "read", "issue", "deploy", "delete":
+			if !seen[scope] {
+				seen[scope] = true
+				out = append(out, scope)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return []string{"read"}
+	}
+	return out
+}
+
+func (t MCPToken) HasScope(scope string) bool {
+	scopes := t.Scopes
+	if len(scopes) == 0 {
+		scopes = FullMCPScopes
+	}
+	for _, s := range scopes {
+		if s == scope {
+			return true
+		}
+	}
+	return false
+}
+
+func (t MCPToken) AllowsDomains(domains []string) bool {
+	if len(t.AllowedDomains) == 0 {
+		return true
+	}
+	for _, domain := range domains {
+		ok := false
+		for _, allowed := range t.AllowedDomains {
+			if domainAllowed(allowed, domain) {
+				ok = true
+				break
+			}
+		}
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func domainAllowed(pattern, domain string) bool {
+	pattern = strings.ToLower(strings.TrimSpace(pattern))
+	domain = strings.ToLower(strings.TrimSpace(domain))
+	if pattern == domain {
+		return true
+	}
+	if strings.HasPrefix(pattern, "*.") {
+		suffix := pattern[1:]
+		if strings.HasSuffix(domain, suffix) {
+			rest := strings.TrimSuffix(domain, suffix)
+			return rest != "" && !strings.Contains(rest, ".")
+		}
+	}
+	return false
 }
 
 func (s *Store) ListMCPTokens() []MCPToken {
@@ -74,6 +145,7 @@ func (s *Store) CreateMCPToken(name string) (MCPToken, error) {
 		Token:     secret,
 		Enabled:   true,
 		CreatedAt: time.Now().UTC(),
+		Scopes:    []string{"read"},
 	}
 	s.mcpTokens = append(s.mcpTokens, tok)
 	s.syncLegacyMCPTokenLocked()
@@ -113,6 +185,28 @@ func (s *Store) SetMCPTokenEnabled(id string, enabled bool) (MCPToken, error) {
 	}
 	s.mcpTokens[idx].Enabled = enabled
 	s.syncLegacyMCPTokenLocked()
+	if err := s.saveLocked(); err != nil {
+		return MCPToken{}, err
+	}
+	return s.mcpTokens[idx], nil
+}
+
+func (s *Store) SetMCPTokenPolicy(id string, scopes, domains []string) (MCPToken, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	idx := indexMCPTokenLocked(s.mcpTokens, id)
+	if idx < 0 {
+		return MCPToken{}, fmt.Errorf("token not found")
+	}
+	s.mcpTokens[idx].Scopes = NormalizeScopes(scopes)
+	clean := []string{}
+	for _, d := range domains {
+		d = strings.ToLower(strings.TrimSpace(d))
+		if d != "" {
+			clean = append(clean, d)
+		}
+	}
+	s.mcpTokens[idx].AllowedDomains = clean
 	if err := s.saveLocked(); err != nil {
 		return MCPToken{}, err
 	}
@@ -204,6 +298,7 @@ func (s *Store) ensureMCPTokensLocked() error {
 			Token:     s.mcpToken,
 			Enabled:   true,
 			CreatedAt: time.Now().UTC(),
+			Scopes:    append([]string{}, FullMCPScopes...),
 		})
 	}
 	if len(s.mcpTokens) == 0 {
@@ -217,7 +312,13 @@ func (s *Store) ensureMCPTokensLocked() error {
 			Token:     secret,
 			Enabled:   true,
 			CreatedAt: time.Now().UTC(),
+			Scopes:    append([]string{}, FullMCPScopes...),
 		})
+	}
+	for i := range s.mcpTokens {
+		if len(s.mcpTokens[i].Scopes) == 0 {
+			s.mcpTokens[i].Scopes = append([]string{}, FullMCPScopes...)
+		}
 	}
 	s.syncLegacyMCPTokenLocked()
 	return nil

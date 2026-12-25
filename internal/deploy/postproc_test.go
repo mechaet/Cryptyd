@@ -2,14 +2,30 @@ package deploy
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
 	"cryptyd/internal/crypto"
 	"cryptyd/internal/store"
 )
+
+func scriptPayload(t *testing.T, script string) string {
+	t.Helper()
+	re := regexp.MustCompile(`FromBase64String\('([^']+)'\)`)
+	m := re.FindStringSubmatch(script)
+	if len(m) != 2 {
+		t.Fatalf("script missing base64 payload:\n%s", script)
+	}
+	raw, err := base64.StdEncoding.DecodeString(m[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw) + "\n" + script
+}
 
 type mockRunner struct {
 	scripts []string
@@ -50,9 +66,10 @@ func TestIISScriptSingleAndMultiSiteSNI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Default Web Site", "www.example.com", "example.com", "$sni = 1", "New-WebBinding", "AddSslCertificate", "Cert:\\LocalMachine\\"} {
-		if !strings.Contains(script, want) {
-			t.Fatalf("script missing %q\n%s", want, script)
+	decoded := scriptPayload(t, script)
+	for _, want := range []string{"Default Web Site", "www.example.com", "example.com", "$sni = [int]$cfg.sni", "New-WebBinding", "AddSslCertificate", "Cert:\\LocalMachine\\"} {
+		if !strings.Contains(decoded, want) {
+			t.Fatalf("script missing %q\n%s", want, decoded)
 		}
 	}
 
@@ -64,10 +81,11 @@ func TestIISScriptSingleAndMultiSiteSNI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(script, "Contoso Portal") || !strings.Contains(script, "portal.example.com") || !strings.Contains(script, "WebHosting") {
-		t.Fatalf("multi-site script incomplete:\n%s", script)
+	decoded = scriptPayload(t, script)
+	if !strings.Contains(decoded, "Contoso Portal") || !strings.Contains(decoded, "portal.example.com") || !strings.Contains(decoded, "WebHosting") {
+		t.Fatalf("multi-site script incomplete:\n%s", decoded)
 	}
-	if strings.Contains(script, "www.example.com") {
+	if strings.Contains(scriptPayload(t, script), `"hostnames":["www.example.com"]`) {
 		t.Fatal("specific hostname mode should not auto-bind certificate SANs")
 	}
 }
@@ -81,10 +99,11 @@ func TestIISScriptUpdateOnlyAndBlankHostname(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(script, "$create = $false") {
+	decoded := scriptPayload(t, script)
+	if !strings.Contains(decoded, `"create":false`) {
 		t.Fatal("update-only script should disable binding creation")
 	}
-	if !strings.Contains(script, "$sni = 0") {
+	if !strings.Contains(decoded, `"sni":0`) {
 		t.Fatal("blank hostname should not require SNI by default in this config")
 	}
 	if !strings.Contains(script, "was not found on site") {
@@ -116,14 +135,14 @@ func TestRDSScriptsAndTempPFXCleanup(t *testing.T) {
 		{
 			name: "gateway only",
 			cfg:  store.RDSWorkflow{Enabled: true, RDGateway: store.BoolPtr(true), RDWebAccess: store.BoolPtr(false), RestartTSGateway: store.BoolPtr(true)},
-			want: []string{"$roles = @('RDGateway')", "Restart-Service -Name TSGateway", "RDS:\\GatewayServer\\SSLCertificate\\Thumbprint"},
-			deny: []string{"$roles = @('RDWebAccess')", "$roles = @('RDGateway','RDWebAccess')"},
+			want: []string{`"roles":["RDGateway"]`, "Restart-Service -Name TSGateway", "RDS:\\GatewayServer\\SSLCertificate\\Thumbprint"},
+			deny: []string{`"roles":["RDWebAccess"]`, `"roles":["RDGateway","RDWebAccess"]`},
 		},
 		{
 			name: "web only",
 			cfg:  store.RDSWorkflow{Enabled: true, RDGateway: store.BoolPtr(false), RDWebAccess: store.BoolPtr(true), RestartTSGateway: store.BoolPtr(false)},
-			want: []string{"$roles = @('RDWebAccess')", "$restartGateway = $false"},
-			deny: []string{"$roles = @('RDGateway')", "$roles = @('RDGateway','RDWebAccess')"},
+			want: []string{`"roles":["RDWebAccess"]`, `"restartGateway":false`},
+			deny: []string{`"roles":["RDGateway"]`, `"roles":["RDGateway","RDWebAccess"]`},
 		},
 		{
 			name: "both with broker",
@@ -131,29 +150,30 @@ func TestRDSScriptsAndTempPFXCleanup(t *testing.T) {
 				Enabled: true, RDGateway: store.BoolPtr(true), RDWebAccess: store.BoolPtr(true),
 				ConnectionBroker: "rds.example.com", RestartTSGateway: store.BoolPtr(true),
 			},
-			want: []string{"$roles = @('RDGateway','RDWebAccess')", "rds.example.com", "$restartGateway = $true"},
+			want: []string{`"roles":["RDGateway","RDWebAccess"]`, "rds.example.com", `"restartGateway":true`},
 		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var seenPFX string
 			runner := &mockRunner{fn: func(script string) (string, error) {
+				decoded := scriptPayload(t, script)
 				for _, want := range tc.want {
-					if !strings.Contains(script, want) {
-						t.Fatalf("script missing %q\n%s", want, script)
+					if !strings.Contains(decoded, want) {
+						t.Fatalf("script missing %q\n%s", want, decoded)
 					}
 				}
 				for _, deny := range tc.deny {
-					if strings.Contains(script, deny) {
-						t.Fatalf("script unexpectedly contained %q\n%s", deny, script)
+					if strings.Contains(decoded, deny) {
+						t.Fatalf("script unexpectedly contained %q\n%s", deny, decoded)
 					}
 				}
-				start := strings.Index(script, "$pfxPath = '")
+				start := strings.Index(decoded, `"pfxPath":"`)
 				if start < 0 {
 					t.Fatal("temp pfx path missing")
 				}
-				rest := script[start+len("$pfxPath = '"):]
-				seenPFX = rest[:strings.Index(rest, "'")]
+				rest := decoded[start+len(`"pfxPath":"`):]
+				seenPFX = rest[:strings.Index(rest, `"`)]
 				if _, err := os.Stat(seenPFX); err != nil {
 					t.Fatalf("temp pfx missing during deploy: %v", err)
 				}
@@ -216,7 +236,7 @@ func TestPipelineBothWorkflowsSuccessAndPartialFailure(t *testing.T) {
 	}
 
 	failRunner := &mockRunner{fn: func(script string) (string, error) {
-		if strings.Contains(script, "AddSslCertificate") && strings.Contains(script, "Default Web Site") && !strings.Contains(script, "Set-RDCertificate") {
+		if strings.Contains(script, "AddSslCertificate") && strings.Contains(scriptPayload(t, script), "Default Web Site") && !strings.Contains(script, "Set-RDCertificate") {
 			return "iis failed", os.ErrInvalid
 		}
 		return "rds ok", nil

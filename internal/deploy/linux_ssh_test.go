@@ -118,13 +118,13 @@ func TestLinuxSSHNginxDeployReloadAndRollback(t *testing.T) {
 	srv.Put(cfgPath, "0644", "ssl_certificate /old/fullchain.pem;\nssl_certificate_key /old/privkey.pem;\n")
 	target := store.LinuxSSHTarget{
 		Host: host, Port: port, Username: "deploy",
-		PrivateKeyInline:    string(srv.ClientKeyPEM),
-		InsecureSkipHostKey: true,
-		WebServer:           "nginx",
-		CertPath:            "/etc/ssl/certs/example-fullchain.pem",
-		KeyPath:             "/etc/ssl/private/example-privkey.pem",
-		UpdateConfig:        true,
-		ConfigPath:          cfgPath,
+		PrivateKeyInline: string(srv.ClientKeyPEM),
+		HostFingerprint:  srv.HostFingerprint,
+		WebServer:        "nginx",
+		CertPath:         "/etc/ssl/certs/example-fullchain.pem",
+		KeyPath:          "/etc/ssl/private/example-privkey.pem",
+		UpdateConfig:     true,
+		ConfigPath:       cfgPath,
 	}
 	if _, _, err := DeployLinuxSSH(context.Background(), store.LinuxSSHWorkflow{Enabled: true, Targets: []store.LinuxSSHTarget{target}}, art, nil, "c1"); err != nil {
 		t.Fatal(err)

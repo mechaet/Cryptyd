@@ -18,10 +18,18 @@ func TestNamedTokenAuthAndActivityLogging(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.SetMCPTokenPolicy(cursor.ID, store.FullMCPScopes, nil); err != nil {
+		t.Fatal(err)
+	}
+	cursor, _ = st.FindMCPTokenByName("cursor-agent")
 	ci, err := st.CreateMCPToken("ci-deployer")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := st.SetMCPTokenPolicy(ci.ID, store.FullMCPScopes, nil); err != nil {
+		t.Fatal(err)
+	}
+	ci, _ = st.FindMCPTokenByName("ci-deployer")
 	ts := httptest.NewServer(srv.HTTPHandler())
 	defer ts.Close()
 

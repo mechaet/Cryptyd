@@ -94,12 +94,57 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 	if p.Name == "" {
 		return nil, &rpcError{Code: -32602, Message: "tool name is required"}
 	}
+	if err := s.authorizeTool(ctx, p.Name, p.Arguments); err != nil {
+		s.audit(ctx, "", "tools/call %s denied: %v", p.Name, err)
+		return toolError(err.Error()), nil
+	}
 	result, err := s.dispatchTool(ctx, p.Name, p.Arguments)
 	if err != nil {
 		s.audit(ctx, "", "tools/call %s failed: %v", p.Name, err)
 		return toolError(err.Error()), nil
 	}
 	return toolOK(result), nil
+}
+
+func (s *Server) authorizeTool(ctx context.Context, name string, args json.RawMessage) error {
+	actor := ActorFrom(ctx)
+	need := "read"
+	switch name {
+	case "request_certificate", "renew_certificate":
+		need = "issue"
+	case "run_post_processing":
+		need = "deploy"
+	case "delete_certificate":
+		need = "delete"
+	}
+	if actor.Name != "" && !actor.HasScope(need) {
+		return fmt.Errorf("token %s is not authorized for scope %s", actor.Name, need)
+	}
+	if len(actor.AllowedDomains) == 0 {
+		return nil
+	}
+	tok := store.MCPToken{AllowedDomains: actor.AllowedDomains}
+	domains := domainsFromArgs(args)
+	if len(domains) > 0 && !tok.AllowsDomains(domains) {
+		return fmt.Errorf("token %s is not allowed for the requested domains", actor.Name)
+	}
+	return nil
+}
+
+func domainsFromArgs(args json.RawMessage) []string {
+	var in struct {
+		Domains []string `json:"domains"`
+		Domain  string   `json:"domain"`
+		ID      string   `json:"id"`
+	}
+	_ = json.Unmarshal(args, &in)
+	if len(in.Domains) > 0 {
+		return in.Domains
+	}
+	if in.Domain != "" {
+		return []string{in.Domain}
+	}
+	return nil
 }
 
 func (s *Server) dispatchTool(ctx context.Context, name string, args json.RawMessage) (any, error) {
@@ -205,7 +250,16 @@ func (s *Server) toolRequestCertificate(ctx context.Context, args json.RawMessag
 	}
 	s.audit(ctx, "", "request_certificate domains=%s force_renew=%v", strings.Join(domains, ","), in.ForceRenew)
 
-	existing := findCoveringCert(s.Store.ListCerts(), domains, in.Directory)
+	existing := findCoveringCert(s.Store.ListCerts(), domains, "")
+	if existing != nil && strings.TrimSpace(in.Directory) != "" {
+		env, dirURL, err := resolveDirectory(s.Store.Settings(), in.Directory, existing)
+		if err != nil {
+			return nil, err
+		}
+		if existing.Environment != "" && (env != existing.Environment || (existing.DirectoryURL != "" && dirURL != existing.DirectoryURL)) {
+			return nil, fmt.Errorf("MCP cannot change the ACME directory of an existing certificate")
+		}
+	}
 	now := time.Now().UTC()
 	if existing != nil && !in.ForceRenew && !needsRenewal(existing, now) {
 		s.audit(ctx, existing.ID, "request_certificate reused existing certificate for %s", strings.Join(domains, ","))
@@ -217,7 +271,7 @@ func (s *Server) toolRequestCertificate(ctx context.Context, args json.RawMessag
 	if cert == nil {
 		cert = &store.Certificate{ID: store.NewID(), Status: "pending"}
 	}
-	if err := s.applyRequest(cert, domains, in); err != nil {
+	if err := s.applyRequestChecked(cert, domains, in); err != nil {
 		return nil, err
 	}
 	if err := s.Store.PutCert(cert); err != nil {
@@ -249,9 +303,13 @@ func (s *Server) toolRequestCertificate(ctx context.Context, args json.RawMessag
 
 func (s *Server) applyRequest(cert *store.Certificate, domains []string, in requestArgs) error {
 	cfg := s.Store.Settings()
-	cert.Hostnames = domains
+	if len(cert.Hostnames) > 0 && certCoversAll(cert, domains) {
+		// Never shrink or overwrite SANs that already cover the request.
+	} else {
+		cert.Hostnames = domains
+	}
 	if cert.Name == "" {
-		cert.Name = domains[0]
+		cert.Name = cert.Hostnames[0]
 	}
 	challenge := strings.ToLower(strings.TrimSpace(in.ChallengeType))
 	if challenge == "" {
@@ -278,12 +336,24 @@ func (s *Server) applyRequest(cert *store.Certificate, domains []string, in requ
 	} else if cert.Profile == "" {
 		cert.Profile = cfg.DefaultProfile
 	}
-	env, dirURL, err := resolveDirectory(cfg, in.Directory, cert)
-	if err != nil {
-		return err
+	if cert.DirectoryURL != "" && cert.Environment != "" {
+		if strings.TrimSpace(in.Directory) != "" {
+			env, dirURL, err := resolveDirectory(cfg, in.Directory, cert)
+			if err != nil {
+				return err
+			}
+			if env != cert.Environment || (dirURL != "" && cert.DirectoryURL != "" && dirURL != cert.DirectoryURL) {
+				return fmt.Errorf("MCP cannot change the ACME directory of an existing certificate")
+			}
+		}
+	} else {
+		env, dirURL, err := resolveDirectory(cfg, in.Directory, cert)
+		if err != nil {
+			return err
+		}
+		cert.Environment = env
+		cert.DirectoryURL = dirURL
 	}
-	cert.Environment = env
-	cert.DirectoryURL = dirURL
 	if in.WindowsStore != nil {
 		cert.InstallStore = *in.WindowsStore
 	}
@@ -326,12 +396,15 @@ func resolveDirectory(cfg config.Settings, directory string, cert *store.Certifi
 		if cfg.DirectoryURL == "" {
 			return "", "", fmt.Errorf("custom directory URL is not configured")
 		}
+		if !strings.HasPrefix(strings.ToLower(cfg.DirectoryURL), "https://") {
+			return "", "", fmt.Errorf("custom directory URL must use https://")
+		}
 		return "custom", cfg.DirectoryURL, nil
 	default:
-		if strings.HasPrefix(directory, "http://") || strings.HasPrefix(directory, "https://") {
-			return "custom", directory, nil
+		if cfg.DirectoryURL != "" && directory == cfg.DirectoryURL && strings.HasPrefix(strings.ToLower(directory), "https://") {
+			return "custom", cfg.DirectoryURL, nil
 		}
-		return "", "", fmt.Errorf("directory must be staging, production, or a directory URL")
+		return "", "", fmt.Errorf("directory must be staging, production, or the administrator's configured https custom directory")
 	}
 }
 
@@ -349,9 +422,15 @@ func parsePostProcessing(raw json.RawMessage, prev store.PostProcessing) (store.
 			next.IIS.Sites = sites
 		}
 		if v, ok := iis["bind_ip"].(string); ok {
+			if err := deploy.ValidateIISBindIP(v); err != nil {
+				return prev, err
+			}
 			next.IIS.BindIP = v
 		}
 		if v, ok := iis["bindIp"].(string); ok {
+			if err := deploy.ValidateIISBindIP(v); err != nil {
+				return prev, err
+			}
 			next.IIS.BindIP = v
 		}
 		if v, ok := asInt(iis["port"]); ok {
@@ -395,9 +474,12 @@ func parsePostProcessing(raw json.RawMessage, prev store.PostProcessing) (store.
 			next.LinuxSSH.Enabled = v
 		}
 		if targets, ok := linux["targets"].([]any); ok {
-			parsed := parseLinuxTargets(targets)
-			next.LinuxSSH.Targets = store.PreserveLinuxSecrets(store.LinuxSSHWorkflow{Targets: parsed}, prev.LinuxSSH).Targets
-			next.LinuxSSH.Enabled = next.LinuxSSH.Enabled || len(parsed) > 0
+			selected, err := selectExistingLinuxTargets(targets, prev.LinuxSSH.Targets)
+			if err != nil {
+				return prev, err
+			}
+			next.LinuxSSH.Targets = selected
+			next.LinuxSSH.Enabled = next.LinuxSSH.Enabled || len(selected) > 0
 		}
 	}
 	next.Normalize()
@@ -405,28 +487,47 @@ func parsePostProcessing(raw json.RawMessage, prev store.PostProcessing) (store.
 	return next, nil
 }
 
-func parseLinuxTargets(in []any) []store.LinuxSSHTarget {
+func (s *Server) applyRequestChecked(cert *store.Certificate, domains []string, in requestArgs) error {
+	if err := s.applyRequest(cert, domains, in); err != nil {
+		return err
+	}
+	if len(cert.PostProcessing.IIS.Sites) > 0 {
+		return s.validateMCPIISSites(cert.PostProcessing.IIS.Sites)
+	}
+	return nil
+}
+
+func selectExistingLinuxTargets(in []any, prev []store.LinuxSSHTarget) ([]store.LinuxSSHTarget, error) {
 	var out []store.LinuxSSHTarget
 	for _, item := range in {
 		m, ok := item.(map[string]any)
 		if !ok {
-			continue
+			if name, ok := item.(string); ok {
+				m = map[string]any{"name": name}
+			} else {
+				return nil, fmt.Errorf("linux SSH targets must reference an existing saved target")
+			}
 		}
-		t := store.LinuxSSHTarget{
-			Name:           asString(m["name"]),
-			Host:           firstNonEmpty(asString(m["host"]), asString(m["reference"])),
-			Username:       asString(m["username"]),
-			PrivateKeyPath: firstNonEmpty(asString(m["private_key_path"]), asString(m["privateKeyPath"])),
-			WebServer:      firstNonEmpty(asString(m["web_server"]), asString(m["webServer"])),
-			CertPath:       firstNonEmpty(asString(m["cert_path"]), asString(m["certPath"])),
-			KeyPath:        firstNonEmpty(asString(m["key_path"]), asString(m["keyPath"])),
+		for _, forbidden := range []string{"host", "username", "private_key_path", "privateKeyPath", "private_key_inline", "privateKeyInline", "passphrase", "cert_path", "certPath", "key_path", "keyPath", "chain_path", "chainPath", "config_path", "configPath"} {
+			if v, exists := m[forbidden]; exists && strings.TrimSpace(asString(v)) != "" {
+				return nil, fmt.Errorf("MCP cannot create or modify SSH hosts, usernames, key paths, or remote paths")
+			}
 		}
-		if p, ok := asInt(m["port"]); ok {
-			t.Port = p
+		id := firstNonEmpty(asString(m["id"]), asString(m["target_id"]))
+		name := firstNonEmpty(asString(m["name"]), asString(m["reference"]))
+		found := false
+		for _, old := range prev {
+			if (id != "" && old.ID == id) || (name != "" && strings.EqualFold(old.Name, name)) {
+				out = append(out, old)
+				found = true
+				break
+			}
 		}
-		out = append(out, t)
+		if !found {
+			return nil, fmt.Errorf("MCP can only select existing Linux SSH targets saved by an administrator")
+		}
 	}
-	return out
+	return out, nil
 }
 
 func (s *Server) toolRenewCertificate(ctx context.Context, args json.RawMessage) (any, error) {
@@ -498,6 +599,26 @@ func (s *Server) toolListIISSites() (any, error) {
 		result = deploy.DemoIISDiscovery()
 	}
 	return result, nil
+}
+
+func (s *Server) validateMCPIISSites(sites []string) error {
+	for _, site := range sites {
+		if err := deploy.ValidateIISSiteName(site); err != nil {
+			return err
+		}
+	}
+	discovery := deploy.DiscoverIIS(context.Background(), s.Runner)
+	if s.Demo && !discovery.Available {
+		discovery = deploy.DemoIISDiscovery()
+	}
+	if discovery.Available {
+		for _, site := range sites {
+			if !deploy.SiteNameAllowed(site, discovery.Sites) {
+				return fmt.Errorf("IIS site %q is not in the discovered local IIS sites", site)
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) listResources() map[string]any {

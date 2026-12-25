@@ -57,6 +57,7 @@ type LinuxSSHWorkflow struct {
 
 // LinuxSSHTarget is one remote Apache2, Nginx, or files-only destination.
 type LinuxSSHTarget struct {
+	ID                  string    `json:"id,omitempty"`
 	Name                string    `json:"name,omitempty"`
 	Host                string    `json:"host"`
 	Port                int       `json:"port,omitempty"`
@@ -92,6 +93,10 @@ func (c *LinuxSSHWorkflow) Normalize() {
 }
 
 func (t *LinuxSSHTarget) Normalize() {
+	t.ID = strings.TrimSpace(t.ID)
+	if t.ID == "" {
+		t.ID = NewID()
+	}
 	t.Name = strings.TrimSpace(t.Name)
 	t.Host = strings.TrimSpace(t.Host)
 	t.Username = strings.TrimSpace(t.Username)
@@ -162,8 +167,21 @@ func PreserveLinuxSecrets(next, prev LinuxSSHWorkflow) LinuxSSHWorkflow {
 		next.Targets[i].LastStatus = old.LastStatus
 		next.Targets[i].LastAt = old.LastAt
 		next.Targets[i].LastError = old.LastError
+		sameEndpoint := next.Targets[i].Host == old.Host && next.Targets[i].Port == old.Port && next.Targets[i].Username == old.Username
+		if !sameEndpoint {
+			next.Targets[i].PrivateKeyInline = ""
+			next.Targets[i].Passphrase = ""
+			next.Targets[i].HostFingerprint = ""
+			continue
+		}
 		if next.Targets[i].HostFingerprint == "" {
 			next.Targets[i].HostFingerprint = old.HostFingerprint
+		}
+		if next.Targets[i].KnownHostsPath == "" {
+			next.Targets[i].KnownHostsPath = old.KnownHostsPath
+		}
+		if next.Targets[i].PrivateKeyPath == "" {
+			next.Targets[i].PrivateKeyPath = old.PrivateKeyPath
 		}
 	}
 	next.LastStatus = prev.LastStatus
@@ -173,6 +191,17 @@ func PreserveLinuxSecrets(next, prev LinuxSSHWorkflow) LinuxSSHWorkflow {
 }
 
 func matchLinuxTarget(target LinuxSSHTarget, prev []LinuxSSHTarget, used map[int]bool, fallback int) int {
+	_ = fallback
+	if target.ID != "" {
+		for i, old := range prev {
+			if used[i] {
+				continue
+			}
+			if old.ID != "" && old.ID == target.ID {
+				return i
+			}
+		}
+	}
 	for i, old := range prev {
 		if used[i] {
 			continue
@@ -180,9 +209,6 @@ func matchLinuxTarget(target LinuxSSHTarget, prev []LinuxSSHTarget, used map[int
 		if target.Host != "" && old.Host == target.Host && old.Username == target.Username && old.Port == target.Port {
 			return i
 		}
-	}
-	if fallback >= 0 && fallback < len(prev) && !used[fallback] {
-		return fallback
 	}
 	return -1
 }

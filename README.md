@@ -18,7 +18,7 @@ This software was built using **Grok Bot** and **Cursor**.
 - PEM and PKCS#12 export plus optional Windows Certificate Store installation
 - Post-processing workflows for IIS website binding, RD Web / RD Gateway certificates, and Linux SSH deployment to Apache2 or Nginx
 - Linux SSH authentication with OpenSSH, PEM, or PuTTY `.ppk` private keys (v2 and v3), including passphrase-protected keys
-- Local management API on `127.0.0.1:8447` protected by a generated token
+- Local management API on `127.0.0.1:8447` protected by a generated token, with GUI login via a one-time code and an HttpOnly session cookie
 - Light and dark GUI themes with a header toggle
 
 ## Requirements
@@ -52,7 +52,7 @@ or:
 .\cryptyd.exe gui
 ```
 
-The installer registers the `Cryptyd` service, starts it, and creates Start Menu / Desktop shortcuts.
+The installer registers the `Cryptyd` service, starts it, and creates Start Menu / Desktop shortcuts. The GUI opens a one-time login URL; the browser exchanges that code for a session cookie and does not keep the admin token in `localStorage`.
 
 ## First-run workflow
 
@@ -94,7 +94,7 @@ Cryptyd includes a built-in Model Context Protocol server so Cursor, Claude Desk
 
 The MCP endpoint speaks JSON-RPC 2.0 over Streamable HTTP (`2025-03-26`) at `/mcp`. By default it shares the local management listener at `http://127.0.0.1:8447/mcp`. Every `/mcp` request requires `Authorization: Bearer <mcp_token>`. Cryptyd supports multiple named Bearer tokens, separate from the GUI/API token. Create, rename, disable, and revoke them from **Settings → MCP Server**. A legacy single `mcpToken` is migrated automatically to a token named `Default`.
 
-Optional dedicated bind addresses such as `0.0.0.0:8448` or a Tailscale/LAN IP can be set in the same Settings card. Keep the Bearer token secret if you expose MCP beyond loopback.
+Optional dedicated bind addresses can be set in the same Settings card. Loopback HTTP remains available. A Tailscale CGNAT address in `100.64.0.0/10` may use HTTP. Any other non-loopback bind requires TLS certificate and key paths. New MCP tokens default to the `read` scope. Administrators can grant `issue`, `deploy`, and `delete`, and can restrict a token to exact domains or wildcards such as `*.example.com`.
 
 Local clients can also launch the stdio bridge:
 
@@ -143,7 +143,11 @@ Read-only resources: `cryptyd://status`, `cryptyd://certificates`, and `cryptyd:
 
 ### Security
 
-- MCP never returns Cloudflare API tokens, SSH private keys, SSH passphrases, PFX passwords, or admin/API tokens.
+- MCP never returns Cloudflare API tokens, SSH private keys, SSH key paths, SSH passphrases, PFX passwords, or admin/API tokens.
+- MCP can select only Linux SSH targets that an administrator already saved. It cannot create or change SSH hosts, usernames, key paths, or remote paths.
+- MCP ACME directories are limited to `staging`, `production`, or the administrator's configured `https://` custom directory. Existing certificate directories and SAN lists are not overwritten or shrunk.
+- Linux SSH deployment requires a pinned host-key fingerprint or a `known_hosts` file. Run **Test SSH connection**, verify the SHA-256 fingerprint, and pin it before deploying a private key.
+- The GUI exchanges a one-time login code for an `HttpOnly`, `SameSite=Strict` session cookie. Normal API endpoints no longer accept `?token=`.
 - Private key PEM delivery is off by default. An agent must pass `include_private_key: true` **and** an administrator must enable **Allow private key delivery over MCP** in Settings.
 - Certificate resources include the public PEM chain only.
 - Named MCP tokens can be disabled or deleted independently. Disabled, deleted, missing, and unknown tokens receive `401 Unauthorized`.

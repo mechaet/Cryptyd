@@ -1,6 +1,7 @@
 const state = {
-  token: new URLSearchParams(location.search).get("token") || localStorage.getItem("cryptyd.token") || "",
+  token: "",
   actor: new URLSearchParams(location.search).get("actor") || localStorage.getItem("cryptyd.actor") || "",
+  code: new URLSearchParams(location.search).get("code") || "",
   view: "dashboard",
   editing: null,
   certs: [],
@@ -15,7 +16,7 @@ const state = {
   mcpRevealed: {},
 };
 
-if (state.token) localStorage.setItem("cryptyd.token", state.token);
+localStorage.removeItem("cryptyd.token");
 if (state.actor) localStorage.setItem("cryptyd.actor", state.actor);
 
 function defaultIIS() {
@@ -91,10 +92,10 @@ function initTheme() {
 }
 
 async function api(path, opts = {}) {
-  const headers = Object.assign({ "X-Cryptyd-Token": state.token }, opts.headers || {});
+  const headers = Object.assign({}, opts.headers || {});
   if (state.actor) headers["X-Cryptyd-Actor"] = state.actor;
   if (opts.body && !headers["Content-Type"]) headers["Content-Type"] = "application/json";
-  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  const res = await fetch(path, Object.assign({}, opts, { headers, credentials: "include" }));
   if (!res.ok) {
     let msg = res.statusText;
     try { const j = await res.json(); msg = j.error || msg; } catch {}
@@ -373,7 +374,7 @@ function openLinuxPanel() {
 
 function renderLinuxTargets() {
   $("linux-targets").innerHTML = (state.linuxDraft.targets || []).map((t, i) => `
-    <div class="linux-target" data-index="${i}">
+    <div class="linux-target" data-index="${i}" data-linux-id="${escapeHtml(t.id || "")}">
       <div class="linux-target-head">
         <strong>Target ${i + 1}</strong>
         <button type="button" class="btn" data-linux-remove="${i}">Remove</button>
@@ -404,7 +405,7 @@ function renderLinuxTargets() {
       <label>Key passphrase <input data-linux="passphrase" type="password" value="${escapeHtml(t.passphrase || "")}" /></label>
       <div class="row">
         <label>known_hosts path <input data-linux="knownHostsPath" value="${escapeHtml(t.knownHostsPath || "")}" placeholder="Optional" /></label>
-        <label>Host key fingerprint <input data-linux="hostFingerprint" value="${escapeHtml(t.hostFingerprint || "")}" placeholder="SHA256:… or blank for TOFU" /></label>
+        <label>Host key fingerprint <input data-linux="hostFingerprint" value="${escapeHtml(t.hostFingerprint || "")}" placeholder="SHA256:… pin after Test SSH connection" /></label>
       </div>
       <label class="check"><input data-linux="insecureSkipHostKey" type="checkbox" ${t.insecureSkipHostKey ? "checked" : ""} /> Skip host key verification (lab/internal use only)</label>
       <label>Certificate / fullchain path <input data-linux="certPath" value="${escapeHtml(t.certPath || "")}" /></label>
@@ -420,6 +421,7 @@ function collectLinuxTargets() {
   return Array.from($("linux-targets").querySelectorAll(".linux-target")).map(card => {
     const val = (name) => card.querySelector(`[data-linux="${name}"]`);
     return {
+      id: card.dataset.linuxId || "",
       name: val("name").value.trim(),
       host: val("host").value.trim(),
       port: Number(val("port").value) || 22,
@@ -491,6 +493,8 @@ async function loadMCPSettings() {
   $("mcp-enabled").checked = mcp.enabled !== false;
   $("mcp-bind").value = mcp.bind || "";
   $("mcp-allow-key").checked = !!mcp.allowPrivateKeyDelivery;
+  $("mcp-tls-cert").value = mcp.tlsCertPath || "";
+  $("mcp-tls-key").value = mcp.tlsKeyPath || "";
   $("mcp-endpoint").value = mcp.endpoint || "";
   const tokens = mcp.tokens || [];
   if (!tokens.some(t => t.id === state.mcpSelectedId)) {
@@ -519,7 +523,12 @@ function renderMCPTokens() {
       </div>
       <div class="mcp-token-meta"><span>Created ${escapeHtml(created)}</span><span>Last used ${escapeHtml(used)}</span></div>
       <label>Token <input data-token-secret="${escapeHtml(tok.id)}" value="${escapeHtml(preview)}" readonly /></label>
+      <div class="mcp-scope-row">
+        ${["read", "issue", "deploy", "delete"].map(scope => `<label class="check"><input type="checkbox" data-token-scope="${escapeHtml(tok.id)}" value="${scope}" ${(tok.scopes || []).includes(scope) || (!(tok.scopes || []).length && scope === "read") ? "checked" : ""} /> ${scope}</label>`).join("")}
+      </div>
+      <label>Allowed domains <input data-token-domains="${escapeHtml(tok.id)}" value="${escapeHtml((tok.allowedDomains || []).join(", "))}" placeholder="Blank allows all domains; e.g. example.com, *.example.com" /></label>
       <div class="mcp-token-actions">
+        <button type="button" class="btn" data-token-policy="${escapeHtml(tok.id)}">Save scopes</button>
         <button type="button" class="btn" data-token-reveal="${escapeHtml(tok.id)}">${revealed ? "Hide" : "Reveal"}</button>
         <button type="button" class="btn" data-token-copy="${escapeHtml(tok.id)}">Copy Token</button>
         <button type="button" class="btn" data-token-use="${escapeHtml(tok.id)}">Use in Client Config</button>
@@ -556,6 +565,8 @@ async function saveMCPSettings() {
     enabled: $("mcp-enabled").checked,
     bind: $("mcp-bind").value.trim(),
     allowPrivateKeyDelivery: $("mcp-allow-key").checked,
+    tlsCertPath: $("mcp-tls-cert").value.trim(),
+    tlsKeyPath: $("mcp-tls-key").value.trim(),
   };
   state.mcp = await api("/api/mcp", { method: "PUT", body: JSON.stringify(body) });
   await loadMCPSettings();
@@ -655,11 +666,11 @@ function showDetails(cert) {
     ${(pp.linuxSsh?.targets || []).map(t => `<p class="muted small">${escapeHtml(t.name || t.host || "target")} · ${escapeHtml(t.webServer || "apache2")} · ${escapeHtml(t.lastStatus || "not run yet")}${t.lastError ? " · " + escapeHtml(t.lastError) : ""}</p>`).join("")}
     <div class="row wrap">
       <button class="btn primary" id="details-deploy" data-id="${cert.id}">Run post-processing</button>
-      <a class="btn" href="/api/certificates/${cert.id}/export?file=fullchain.pem&token=${encodeURIComponent(state.token)}">fullchain.pem</a>
-      <a class="btn" href="/api/certificates/${cert.id}/export?file=cert.pem&token=${encodeURIComponent(state.token)}">cert.pem</a>
-      <a class="btn" href="/api/certificates/${cert.id}/export?file=privkey.pem&token=${encodeURIComponent(state.token)}">privkey.pem</a>
-      <a class="btn" href="/api/certificates/${cert.id}/export?file=chain.pem&token=${encodeURIComponent(state.token)}">chain.pem</a>
-      <a class="btn" href="/api/certificates/${cert.id}/export?file=cert.pfx&token=${encodeURIComponent(state.token)}">cert.pfx</a>
+      <a class="btn" href="/api/certificates/${cert.id}/export?file=fullchain.pem">fullchain.pem</a>
+      <a class="btn" href="/api/certificates/${cert.id}/export?file=cert.pem">cert.pem</a>
+      <a class="btn" href="/api/certificates/${cert.id}/export?file=privkey.pem">privkey.pem</a>
+      <a class="btn" href="/api/certificates/${cert.id}/export?file=chain.pem">chain.pem</a>
+      <a class="btn" href="/api/certificates/${cert.id}/export?file=cert.pfx">cert.pfx</a>
     </div>`;
   $("details").classList.remove("hidden");
   $("details-deploy")?.addEventListener("click", async () => {
@@ -739,6 +750,10 @@ $("linux-targets").addEventListener("click", async (ev) => {
     });
     const res = await api("/api/discovery/test-ssh", { method: "POST", body: JSON.stringify(body) });
     resultEl.textContent = `${res.message || "Connected"} · sudo=${!!res.sudo} · apache2=${!!res.apache2} · nginx=${!!res.nginx}${res.fingerprint ? " · " + res.fingerprint : ""}`;
+    if (res.fingerprint) {
+      const fp = document.querySelectorAll(".linux-target")[index]?.querySelector('[data-linux="hostFingerprint"]');
+      if (fp && !fp.value.trim()) fp.value = res.fingerprint;
+    }
   } catch (err) {
     resultEl.textContent = err.message;
   }
@@ -800,6 +815,15 @@ $("mcp-token-list").addEventListener("click", async (ev) => {
       renderMCPTokens();
       renderMCPSnippet();
       $("mcp-save-result").textContent = "Client config updated for the selected token.";
+      return;
+    }
+    if (ev.target.closest("[data-token-policy]")) {
+      const id = ev.target.closest("[data-token-policy]").dataset.tokenPolicy;
+      const scopes = [...document.querySelectorAll(`[data-token-scope="${id}"]:checked`)].map(el => el.value);
+      const domains = (document.querySelector(`[data-token-domains="${id}"]`)?.value || "").split(",").map(s => s.trim()).filter(Boolean);
+      state.mcp = await api("/api/mcp/tokens/" + id, { method: "PUT", body: JSON.stringify({ scopes, allowedDomains: domains }) });
+      await loadMCPSettings();
+      $("mcp-save-result").textContent = "Token scopes saved.";
       return;
     }
     if (rename) {
@@ -868,6 +892,22 @@ $("cert-rows").addEventListener("click", async (ev) => {
 $("log-level").addEventListener("change", loadActivity);
 $("log-q").addEventListener("input", loadActivity);
 
+async function exchangeLoginCode() {
+  if (!state.code) return;
+  const res = await fetch("/api/auth/exchange", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ code: state.code }),
+  });
+  state.code = "";
+  const clean = new URL(location.href);
+  clean.searchParams.delete("code");
+  clean.searchParams.delete("token");
+  history.replaceState({}, "", clean.pathname + clean.search);
+  if (!res.ok) throw new Error("GUI login code was rejected");
+}
+
 initTheme();
-loadWhoami().finally(() => showView("dashboard"));
+exchangeLoginCode().catch(err => console.error(err)).finally(() => loadWhoami().finally(() => showView("dashboard")));
 setInterval(() => { if (state.view === "dashboard") refreshDashboard().catch(() => {}); }, 8000);

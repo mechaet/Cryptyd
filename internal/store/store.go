@@ -76,6 +76,9 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	if err := restrictACL(dir); err != nil {
+		return nil, err
+	}
 	s := &Store{dir: dir, certs: map[string]*Certificate{}, settings: config.Default()}
 	if err := s.load(); err != nil {
 		return nil, err
@@ -98,6 +101,22 @@ func Open(dir string) (*Store, error) {
 		if err := s.saveLocked(); err != nil {
 			return nil, err
 		}
+	}
+	return s, nil
+}
+
+// OpenReadOnly loads existing state without creating tokens or rewriting state.json.
+func OpenReadOnly(dir string) (*Store, error) {
+	if dir == "" {
+		dir = config.DataDir()
+	}
+	s := &Store{dir: dir, certs: map[string]*Certificate{}, settings: config.Default()}
+	path := filepath.Join(dir, "state.json")
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	if err := s.load(); err != nil {
+		return nil, err
 	}
 	return s, nil
 }

@@ -104,7 +104,7 @@ Usage:
 }
 
 func runMCPStdio(args []string) error {
-	st, err := store.Open(config.DataDir())
+	st, err := store.OpenReadOnly(config.DataDir())
 	if err != nil {
 		return err
 	}

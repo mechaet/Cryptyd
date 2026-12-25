@@ -33,6 +33,8 @@ type Settings struct {
 	MCPEnabled                 bool   `json:"mcpEnabled"`
 	MCPBind                    string `json:"mcpBind"`
 	MCPAllowPrivateKeyDelivery bool   `json:"mcpAllowPrivateKeyDelivery"`
+	MCPTLSCertPath             string `json:"mcpTlsCertPath"`
+	MCPTLSKeyPath              string `json:"mcpTlsKeyPath"`
 }
 
 func Default() Settings {

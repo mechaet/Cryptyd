@@ -121,25 +121,14 @@ func redactedPostProcessing(pp store.PostProcessing) map[string]any {
 	targets := make([]map[string]any, 0, len(masked.LinuxSSH.Targets))
 	for _, t := range masked.LinuxSSH.Targets {
 		item := map[string]any{
+			"id":         t.ID,
 			"name":       t.Name,
 			"host":       t.Host,
 			"port":       t.Port,
 			"username":   t.Username,
 			"web_server": t.WebServer,
-			"cert_path":  t.CertPath,
-			"key_path":   t.KeyPath,
-			"chain_path": t.ChainPath,
 			"status":     t.LastStatus,
 			"last_error": t.LastError,
-		}
-		if t.PrivateKeyPath != "" {
-			item["private_key_path"] = t.PrivateKeyPath
-		}
-		if t.PrivateKeyInline != "" {
-			item["private_key_inline"] = store.SecretMask
-		}
-		if t.Passphrase != "" {
-			item["passphrase"] = store.SecretMask
 		}
 		targets = append(targets, item)
 	}
