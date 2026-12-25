@@ -1,5 +1,5 @@
 !define APPNAME "Cryptyd"
-!define VERSION "1.0.0"
+!define VERSION "0.7.0"
 !define PUBLISHER "Cryptyd"
 !define EXENAME "cryptyd.exe"
 !define GUIEXE "cryptyd-gui.exe"
