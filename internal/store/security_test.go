@@ -97,6 +97,15 @@ func TestIcaclsArgsUseUniversalSIDs(t *testing.T) {
 	}
 }
 
+func TestTrustedDataDirOwnerSIDs(t *testing.T) {
+	if !trustedDataDirOwner("S-1-5-18") || !trustedDataDirOwner("S-1-5-32-544") {
+		t.Fatal("SYSTEM and Administrators SIDs must be trusted")
+	}
+	if trustedDataDirOwner("S-1-5-21-1-2-3-1001") {
+		t.Fatal("untrusted account SID was accepted")
+	}
+}
+
 func TestDevKeyNotInTempDir(t *testing.T) {
 	path := keyPath()
 	if filepath.Dir(path) == os.TempDir() {

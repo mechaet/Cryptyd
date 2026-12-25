@@ -2,6 +2,22 @@
 
 All notable changes to Cryptyd are documented in this file.
 
+## [0.8.2] - 2026-12-25
+
+**v0.8.2 is a follow-up security hardening release.**
+
+### Security
+
+- Case-insensitive JSON `Post_Processing` deploy-scope bypass fixed. Authorization now decodes tool arguments with the same typed structs as the handlers.
+- `get_service_status` and `cryptyd://status` no longer leak other domains' audit events to domain-restricted MCP tokens. Certificate counts are scoped to certificates allowed for that token.
+- Windows data directory owner verification now requires `S-1-5-18` (SYSTEM) or `S-1-5-32-544` (Administrators) and fails startup otherwise.
+
+### Upgrade & security notes
+
+- Exported keys (`privkey.pem`, `cert.pfx`, and the PFX password file) are restricted to `SYSTEM` and `Administrators`. Services running under other Windows accounts will not have read access to exported keys in custom export folders.
+- Unpinned Linux SSH targets will not deploy until a host-key fingerprint is pinned or `known_hosts` is configured.
+- The local management API admin token can configure post-processing hooks and should be treated as equivalent to `SYSTEM`.
+
 ## [0.8.1] - 2026-12-25
 
 **v0.8.1 is a second-pass security audit remediation release.**

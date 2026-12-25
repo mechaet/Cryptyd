@@ -200,11 +200,17 @@ func (s *Server) auditAuthFailure() {
 	}
 }
 
-func (s *Server) serviceStatus() map[string]any {
+func (s *Server) serviceStatus(ctx context.Context) map[string]any {
 	certs := s.Store.ListCerts()
-	active, expiring, failed := 0, 0, 0
+	actor := ActorFrom(ctx)
+	restricted := len(actor.AllowedDomains) > 0
+	active, expiring, failed, total := 0, 0, 0, 0
 	now := time.Now()
 	for _, c := range certs {
+		if restricted && !s.certAllowed(ctx, c) {
+			continue
+		}
+		total++
 		switch c.Status {
 		case "failed":
 			failed++
@@ -216,24 +222,27 @@ func (s *Server) serviceStatus() map[string]any {
 		}
 	}
 	cfg := s.Store.Settings()
-	history := s.Store.History()
-	recent := history
-	if len(recent) > 12 {
-		recent = recent[len(recent)-12:]
-	}
-	events := make([]map[string]any, 0, len(recent))
-	for i := len(recent) - 1; i >= 0; i-- {
-		h := recent[i]
-		events = append(events, map[string]any{
-			"time":     h.Time,
-			"cert_id":  h.CertID,
-			"action":   h.Action,
-			"status":   h.Status,
-			"detail":   h.Detail,
-			"source":   h.Source,
-			"actor":    h.Actor,
-			"actor_id": h.ActorID,
-		})
+	events := []map[string]any{}
+	if !restricted {
+		history := s.Store.History()
+		recent := history
+		if len(recent) > 12 {
+			recent = recent[len(recent)-12:]
+		}
+		events = make([]map[string]any, 0, len(recent))
+		for i := len(recent) - 1; i >= 0; i-- {
+			h := recent[i]
+			events = append(events, map[string]any{
+				"time":     h.Time,
+				"cert_id":  h.CertID,
+				"action":   h.Action,
+				"status":   h.Status,
+				"detail":   h.Detail,
+				"source":   h.Source,
+				"actor":    h.Actor,
+				"actor_id": h.ActorID,
+			})
+		}
 	}
 	endpoint := EndpointURL(cfg)
 	return map[string]any{
@@ -245,7 +254,7 @@ func (s *Server) serviceStatus() map[string]any {
 		"active":                     active,
 		"expiring_soon":              expiring,
 		"failed":                     failed,
-		"total":                      len(certs),
+		"total":                      total,
 		"mcp_enabled":                cfg.MCPEnabled,
 		"mcp_endpoint":               endpoint,
 		"mcp_bind":                   cfg.MCPBind,

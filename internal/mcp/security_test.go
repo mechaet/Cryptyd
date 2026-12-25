@@ -178,6 +178,57 @@ func TestIssueOnlyTokenCannotPassPostProcessing(t *testing.T) {
 	}
 }
 
+func TestIssueOnlyTokenRejectsCaseVariantPostProcessing(t *testing.T) {
+	srv, st, _ := setupMCP(t)
+	tok, err := st.CreateMCPToken("issuer-case")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetMCPTokenPolicy(tok.ID, []string{"read", "issue"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	tok, _ = st.FindMCPTokenByName("issuer-case")
+	ctx := WithActor(context.Background(), Actor{ID: tok.ID, Name: tok.Name, Scopes: tok.Scopes})
+	for _, key := range []string{"Post_Processing", "POST_PROCESSING"} {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_certificate","arguments":{"domains":["app.example.com"],"` + key + `":{"iis":{"enabled":true}}}}}`
+		resp, _, _ := srv.HandleJSONContext(ctx, []byte(body))
+		if !strings.Contains(string(resp), "not authorized for scope deploy") {
+			t.Fatalf("%s was not denied: %s", key, resp)
+		}
+	}
+}
+
+func TestDomainRestrictedStatusHidesOtherDomainEvents(t *testing.T) {
+	srv, st, _ := setupMCP(t)
+	if err := st.PutCert(&store.Certificate{ID: "allow1", Name: "allowed.example", Hostnames: []string{"allowed.example"}, Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutCert(&store.Certificate{ID: "deny1", Name: "secret.example", Hostnames: []string{"secret.example"}, Status: "active"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddHistory(store.History{CertID: "deny1", Action: "issue", Status: "info", Detail: "issued secret.example"}); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.CreateMCPToken("domain-reader")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetMCPTokenPolicy(tok.ID, []string{"read"}, []string{"allowed.example"}); err != nil {
+		t.Fatal(err)
+	}
+	tok, _ = st.FindMCPTokenByName("domain-reader")
+	ctx := WithActor(context.Background(), Actor{ID: tok.ID, Name: tok.Name, Scopes: tok.Scopes, AllowedDomains: tok.AllowedDomains})
+
+	status, _, _ := srv.HandleJSONContext(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_service_status","arguments":{}}}`))
+	if strings.Contains(string(status), "secret.example") {
+		t.Fatalf("get_service_status leaked a disallowed domain: %s", status)
+	}
+	resource, _, _ := srv.HandleJSONContext(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"cryptyd://status"}}`))
+	if strings.Contains(string(resource), "secret.example") {
+		t.Fatalf("cryptyd://status leaked a disallowed domain: %s", resource)
+	}
+}
+
 func TestExistingCertDirectoryNotOverwritten(t *testing.T) {
 	srv, st, _ := setupMCP(t)
 	existing := &store.Certificate{

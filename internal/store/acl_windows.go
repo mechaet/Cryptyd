@@ -20,7 +20,7 @@ func restrictACL(dir string) error {
 	if !info.IsDir() {
 		return fmt.Errorf("%s is not a directory", dir)
 	}
-	return nil
+	return verifyDataDirOwner(dir)
 }
 
 func RestrictACL(dir string) error { return restrictACL(dir) }

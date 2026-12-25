@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -151,12 +152,12 @@ func (s *Server) authorizeTool(ctx context.Context, name string, args json.RawMe
 }
 
 func hasPostProcessingArg(args json.RawMessage) bool {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(args, &raw); err != nil {
-		return false
+	var in requestArgs
+	if err := json.Unmarshal(args, &in); err != nil {
+		return false // the handler rejects these arguments too
 	}
-	v, ok := raw["post_processing"]
-	return ok && len(v) > 0 && string(v) != "null"
+	trimmed := bytes.TrimSpace(in.PostProcessing)
+	return len(trimmed) > 0 && string(trimmed) != "null"
 }
 
 func (s *Server) certAllowed(ctx context.Context, cert *store.Certificate) bool {
@@ -168,17 +169,15 @@ func (s *Server) certAllowed(ctx context.Context, cert *store.Certificate) bool 
 }
 
 func domainsFromArgs(args json.RawMessage) []string {
-	var in struct {
-		Domains []string `json:"domains"`
-		Domain  string   `json:"domain"`
-		ID      string   `json:"id"`
+	var req requestArgs
+	_ = json.Unmarshal(args, &req)
+	if len(req.Domains) > 0 {
+		return req.Domains
 	}
-	_ = json.Unmarshal(args, &in)
-	if len(in.Domains) > 0 {
-		return in.Domains
-	}
-	if in.Domain != "" {
-		return []string{in.Domain}
+	var lookup certLookup
+	_ = json.Unmarshal(args, &lookup)
+	if lookup.Domain != "" {
+		return []string{lookup.Domain}
 	}
 	return nil
 }
@@ -204,7 +203,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args json.RawMes
 		return s.toolListIISSites()
 	case "get_service_status":
 		s.audit(ctx, "", "get_service_status")
-		return s.serviceStatus(), nil
+		return s.serviceStatus(ctx), nil
 	default:
 		return nil, fmt.Errorf("unknown tool %s", name)
 	}
@@ -695,7 +694,7 @@ func (s *Server) readResource(ctx context.Context, params json.RawMessage) (any,
 	var payload any
 	switch {
 	case p.URI == "cryptyd://status":
-		payload = s.serviceStatus()
+		payload = s.serviceStatus(ctx)
 	case p.URI == "cryptyd://certificates":
 		list, _ := s.toolListCertificates(ctx)
 		payload = list
