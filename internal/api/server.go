@@ -183,8 +183,14 @@ func (s *Server) withAuth(next http.HandlerFunc) http.HandlerFunc {
 					token = strings.TrimPrefix(auth, "Bearer ")
 				}
 			}
-			if !tokenEqual(token, s.Store.APIToken()) && !s.sessionOK(r) {
+			bearerOK := tokenEqual(token, s.Store.APIToken())
+			cookieOK := s.sessionOK(r)
+			if !bearerOK && !cookieOK {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			if !bearerOK && cookieOK && mutatingMethod(r.Method) && !s.originOK(r) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden origin"})
 				return
 			}
 			name := actor.Sanitize(r.Header.Get("X-Cryptyd-Actor"))
@@ -293,6 +299,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		incoming.MCPEnabled = cur.MCPEnabled
 		incoming.MCPBind = cur.MCPBind
 		incoming.MCPAllowPrivateKeyDelivery = cur.MCPAllowPrivateKeyDelivery
+		incoming.MCPTLSCertPath = cur.MCPTLSCertPath
+		incoming.MCPTLSKeyPath = cur.MCPTLSKeyPath
 		if incoming.TOSURL == "" {
 			incoming.TOSURL = cur.TOSURL
 		}

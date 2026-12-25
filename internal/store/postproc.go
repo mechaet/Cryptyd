@@ -158,21 +158,27 @@ func PreserveLinuxSecrets(next, prev LinuxSSHWorkflow) LinuxSSHWorkflow {
 		}
 		used[oldIdx] = true
 		old := prev.Targets[oldIdx]
-		if next.Targets[i].PrivateKeyInline == "" || next.Targets[i].PrivateKeyInline == SecretMask {
-			next.Targets[i].PrivateKeyInline = old.PrivateKeyInline
-		}
-		if next.Targets[i].Passphrase == "" || next.Targets[i].Passphrase == SecretMask {
-			next.Targets[i].Passphrase = old.Passphrase
-		}
 		next.Targets[i].LastStatus = old.LastStatus
 		next.Targets[i].LastAt = old.LastAt
 		next.Targets[i].LastError = old.LastError
 		sameEndpoint := next.Targets[i].Host == old.Host && next.Targets[i].Port == old.Port && next.Targets[i].Username == old.Username
 		if !sameEndpoint {
-			next.Targets[i].PrivateKeyInline = ""
-			next.Targets[i].Passphrase = ""
-			next.Targets[i].HostFingerprint = ""
+			if next.Targets[i].PrivateKeyInline == "" || next.Targets[i].PrivateKeyInline == SecretMask || next.Targets[i].PrivateKeyInline == old.PrivateKeyInline {
+				next.Targets[i].PrivateKeyInline = ""
+			}
+			if next.Targets[i].Passphrase == "" || next.Targets[i].Passphrase == SecretMask || next.Targets[i].Passphrase == old.Passphrase {
+				next.Targets[i].Passphrase = ""
+			}
+			if next.Targets[i].HostFingerprint == "" || next.Targets[i].HostFingerprint == old.HostFingerprint {
+				next.Targets[i].HostFingerprint = ""
+			}
 			continue
+		}
+		if next.Targets[i].PrivateKeyInline == "" || next.Targets[i].PrivateKeyInline == SecretMask {
+			next.Targets[i].PrivateKeyInline = old.PrivateKeyInline
+		}
+		if next.Targets[i].Passphrase == "" || next.Targets[i].Passphrase == SecretMask {
+			next.Targets[i].Passphrase = old.Passphrase
 		}
 		if next.Targets[i].HostFingerprint == "" {
 			next.Targets[i].HostFingerprint = old.HostFingerprint

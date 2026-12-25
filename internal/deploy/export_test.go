@@ -40,3 +40,38 @@ func TestExportPEMAndPFX(t *testing.T) {
 		t.Fatal(art.PFXPath)
 	}
 }
+
+func TestExportCustomDirRestrictsSensitiveFilesOnly(t *testing.T) {
+	key, err := crypto.GenerateKey(crypto.AlgECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := crypto.MarshalPrivateKeyPEM(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	art, err := Export(dir, mustSelfSignedChain(t, key), keyPEM, "test-password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o755 {
+		t.Fatalf("custom ExportDir permissions changed to %o", info.Mode().Perm())
+	}
+	for _, path := range []string{art.KeyPEM, art.PFXPath, filepath.Join(dir, "pfx.password")} {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi.Mode().Perm() != 0o600 {
+			t.Fatalf("%s mode = %o", path, fi.Mode().Perm())
+		}
+	}
+}

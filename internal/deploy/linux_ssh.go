@@ -281,7 +281,7 @@ func dialLinuxTest(ctx context.Context, target store.LinuxSSHTarget) (*linuxClie
 }
 
 func dialLinuxMode(ctx context.Context, target store.LinuxSSHTarget, observeOnly bool) (*linuxClient, error) {
-	if !observeOnly && target.HostFingerprint == "" && target.KnownHostsPath == "" && !target.InsecureSkipHostKey {
+	if !observeOnly && target.HostFingerprint == "" && target.KnownHostsPath == "" {
 		return nil, fmt.Errorf("SSH host key is not pinned; run Test SSH connection, verify the SHA-256 fingerprint, and pin it before deployment")
 	}
 	signer, err := loadSSHSigner(target)
@@ -290,7 +290,7 @@ func dialLinuxMode(ctx context.Context, target store.LinuxSSHTarget, observeOnly
 	}
 	var seen string
 	var hostKeyCallback ssh.HostKeyCallback
-	if observeOnly && target.HostFingerprint == "" && target.KnownHostsPath == "" && !target.InsecureSkipHostKey {
+	if observeOnly && target.HostFingerprint == "" && target.KnownHostsPath == "" {
 		hostKeyCallback = TestHostKeyCallback(&seen)
 	} else {
 		hostKeyCallback, err = hostKeyCallbackFn(target, &seen)
@@ -417,12 +417,6 @@ func loadSSHSigner(target store.LinuxSSHTarget) (ssh.Signer, error) {
 }
 
 func hostKeyCallbackFn(target store.LinuxSSHTarget, seen *string) (ssh.HostKeyCallback, error) {
-	if target.InsecureSkipHostKey {
-		return func(hostname string, remote net.Addr, key ssh.PublicKey) error {
-			*seen = ssh.FingerprintSHA256(key)
-			return nil
-		}, nil
-	}
 	if target.HostFingerprint != "" {
 		want := normalizeFingerprint(target.HostFingerprint)
 		return func(hostname string, remote net.Addr, key ssh.PublicKey) error {

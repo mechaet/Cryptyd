@@ -16,3 +16,7 @@ func restrictACL(dir string) error {
 }
 
 func RestrictACL(dir string) error { return restrictACL(dir) }
+
+func RestrictFileACL(path string) error {
+	return os.Chmod(path, 0o600)
+}

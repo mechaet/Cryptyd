@@ -142,7 +142,7 @@ func (s *Server) handleMethod(ctx context.Context, req rpcRequest) (any, *rpcErr
 	case "tools/call":
 		return s.callTool(ctx, req.Params)
 	case "resources/list":
-		return s.listResources(), nil
+		return s.listResources(ctx), nil
 	case "resources/read":
 		return s.readResource(ctx, req.Params)
 	default:

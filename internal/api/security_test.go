@@ -61,6 +61,80 @@ func TestQueryTokenRejectedAndCookieExchange(t *testing.T) {
 	}
 }
 
+func TestGeneralSettingsSavePreservesMCPTLSPaths(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := st.Settings()
+	cfg.MCPTLSCertPath = "/etc/cryptyd/mcp.crt"
+	cfg.MCPTLSKeyPath = "/etc/cryptyd/mcp.key"
+	if err := st.SaveSettings(cfg); err != nil {
+		t.Fatal(err)
+	}
+	log := logging.New()
+	srv := &Server{Engine: engine.New(st, log), Store: st, Log: log, Demo: true}
+	body := `{"environment":"staging","httpBind":"127.0.0.1","httpPort":80,"apiBind":"127.0.0.1","apiPort":8447,"dnsTimeoutSec":120,"dnsDelaySec":5,"ariEnabled":true,"defaultKeyAlg":"ecdsa-p256","defaultProfile":"auto","theme":"dark"}`
+	req := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+st.APIToken())
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("settings save status = %d %s", rec.Code, rec.Body.String())
+	}
+	got := st.Settings()
+	if got.MCPTLSCertPath != "/etc/cryptyd/mcp.crt" || got.MCPTLSKeyPath != "/etc/cryptyd/mcp.key" {
+		t.Fatalf("MCP TLS paths wiped: %+v", got)
+	}
+}
+
+func TestCookieMutationsRequireMatchingOrigin(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := logging.New()
+	srv := &Server{Engine: engine.New(st, log), Store: st, Log: log, Demo: true}
+	h := srv.Handler()
+
+	codeReq := httptest.NewRequest(http.MethodPost, "/api/auth/code", nil)
+	codeReq.Header.Set("Authorization", "Bearer "+st.APIToken())
+	codeRec := httptest.NewRecorder()
+	h.ServeHTTP(codeRec, codeReq)
+	var body struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(codeRec.Body.Bytes(), &body)
+	exReq := httptest.NewRequest(http.MethodPost, "/api/auth/exchange", bytes.NewReader([]byte(`{"code":"`+body.Code+`"}`)))
+	exReq.Header.Set("Content-Type", "application/json")
+	exRec := httptest.NewRecorder()
+	h.ServeHTTP(exRec, exReq)
+	cookie := exRec.Result().Cookies()[0]
+
+	mutate := func(origin string) int {
+		req := httptest.NewRequest(http.MethodPut, "/api/settings", bytes.NewReader([]byte(`{"environment":"staging","httpBind":"127.0.0.1","httpPort":80,"apiBind":"127.0.0.1","apiPort":8447}`)))
+		req.Host = "127.0.0.1:8447"
+		req.Header.Set("Content-Type", "application/json")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := mutate(""); code != http.StatusForbidden {
+		t.Fatalf("missing Origin status = %d", code)
+	}
+	if code := mutate("http://127.0.0.1:9999"); code != http.StatusForbidden {
+		t.Fatalf("cross-port Origin status = %d", code)
+	}
+	if code := mutate("http://127.0.0.1:8447"); code != http.StatusOK {
+		t.Fatalf("matching Origin status = %d", code)
+	}
+}
+
 func TestMCPBindValidation(t *testing.T) {
 	if err := mcp.ValidateMCPBind("127.0.0.1:8448", "", ""); err != nil {
 		t.Fatal(err)

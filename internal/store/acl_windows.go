@@ -9,8 +9,7 @@ import (
 )
 
 func restrictACL(dir string) error {
-	// Restrict ProgramData\Cryptyd to SYSTEM and Administrators.
-	cmd := exec.Command("icacls", dir, "/inheritance:r", "/grant:r", "SYSTEM:(OI)(CI)F", "/grant:r", "Administrators:(OI)(CI)F")
+	cmd := exec.Command("icacls", icaclsRestrictArgs(dir)...)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return fmt.Errorf("icacls failed: %v: %s", err, string(out))
 	}
@@ -25,3 +24,11 @@ func restrictACL(dir string) error {
 }
 
 func RestrictACL(dir string) error { return restrictACL(dir) }
+
+func RestrictFileACL(path string) error {
+	cmd := exec.Command("icacls", icaclsRestrictFileArgs(path)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("icacls failed: %v: %s", err, string(out))
+	}
+	return nil
+}

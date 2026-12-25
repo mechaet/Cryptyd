@@ -6,7 +6,10 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -114,6 +117,62 @@ func (s *Server) handleAuthExchange(w http.ResponseWriter, r *http.Request) {
 		MaxAge:   12 * 3600,
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func mutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) originOK(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		if ref := strings.TrimSpace(r.Header.Get("Referer")); ref != "" {
+			if u, err := url.Parse(ref); err == nil && u.Scheme != "" && u.Host != "" {
+				origin = u.Scheme + "://" + u.Host
+			}
+		}
+	}
+	if origin == "" {
+		return false
+	}
+	for _, allowed := range s.allowedOrigins(r) {
+		if origin == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) allowedOrigins(r *http.Request) []string {
+	port := "8447"
+	if s.Store != nil {
+		if p := s.Store.Settings().APIPort; p != 0 {
+			port = strconv.Itoa(p)
+		}
+	}
+	if r.Host != "" {
+		if _, hostPort, err := net.SplitHostPort(r.Host); err == nil && hostPort != "" {
+			port = hostPort
+		}
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	out := []string{
+		scheme + "://127.0.0.1:" + port,
+		scheme + "://localhost:" + port,
+		scheme + "://[::1]:" + port,
+	}
+	if r.Host != "" {
+		out = append(out, scheme+"://"+r.Host)
+	}
+	return out
 }
 
 func (s *Server) sessionOK(r *http.Request) bool {

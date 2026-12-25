@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,6 +57,43 @@ func TestOpenReadOnlyDoesNotRewriteState(t *testing.T) {
 	info2, _ := os.Stat(path)
 	if string(before) != string(after) || !info.ModTime().Equal(info2.ModTime()) {
 		t.Fatal("read-only open rewrote state.json")
+	}
+}
+
+func TestPreserveLinuxSecretsKeepsFreshValuesOnEndpointChange(t *testing.T) {
+	prev := LinuxSSHWorkflow{Targets: []LinuxSSHTarget{{
+		ID: "one", Host: "a.example", Port: 22, Username: "deploy",
+		PrivateKeyInline: "OLDKEY", Passphrase: "OLDPASS", HostFingerprint: "SHA256:old",
+	}}}
+	next := LinuxSSHWorkflow{Targets: []LinuxSSHTarget{{
+		ID: "one", Host: "b.example", Port: 2222, Username: "ops",
+		PrivateKeyInline: "NEWKEY", Passphrase: "NEWPASS", HostFingerprint: "SHA256:new",
+	}}}
+	got := PreserveLinuxSecrets(next, prev)
+	if got.Targets[0].PrivateKeyInline != "NEWKEY" || got.Targets[0].Passphrase != "NEWPASS" || got.Targets[0].HostFingerprint != "SHA256:new" {
+		t.Fatalf("fresh secrets were erased: %+v", got.Targets[0])
+	}
+
+	masked := LinuxSSHWorkflow{Targets: []LinuxSSHTarget{{
+		ID: "one", Host: "c.example", Port: 22, Username: "deploy",
+		PrivateKeyInline: SecretMask, Passphrase: SecretMask, HostFingerprint: "SHA256:old",
+	}}}
+	got = PreserveLinuxSecrets(masked, prev)
+	if got.Targets[0].PrivateKeyInline != "" || got.Targets[0].Passphrase != "" || got.Targets[0].HostFingerprint != "" {
+		t.Fatalf("old secrets were inherited after endpoint change: %+v", got.Targets[0])
+	}
+}
+
+func TestIcaclsArgsUseUniversalSIDs(t *testing.T) {
+	dirArgs := strings.Join(icaclsRestrictArgs(`C:\ProgramData\Cryptyd`), " ")
+	fileArgs := strings.Join(icaclsRestrictFileArgs(`C:\certs\privkey.pem`), " ")
+	for _, args := range []string{dirArgs, fileArgs} {
+		if !strings.Contains(args, "*S-1-5-18") || !strings.Contains(args, "*S-1-5-32-544") {
+			t.Fatalf("icacls args missing SIDs: %s", args)
+		}
+		if strings.Contains(args, "SYSTEM") || strings.Contains(args, "Administrators") {
+			t.Fatalf("icacls args still use English group names: %s", args)
+		}
 	}
 }
 

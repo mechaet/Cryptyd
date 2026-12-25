@@ -2,6 +2,23 @@
 
 All notable changes to Cryptyd are documented in this file.
 
+## [0.8.1] - 2026-12-25
+
+**v0.8.1 is a second-pass security audit remediation release.**
+
+This release addresses the Cryptyd v0.8 security re-audit. Existing migrated MCP tokens keep full access (`read`, `issue`, `deploy`, and `delete`). Administrators should review token scopes after upgrading.
+
+### Security
+
+- Custom export directories keep their existing permissions. Cryptyd restricts only the sensitive exported files (`privkey.pem`, `cert.pfx`, and the PFX password file).
+- Domain-restricted MCP tokens are enforced when certificates are addressed by `id`, including `get_certificate`, `renew_certificate`, `run_post_processing`, `delete_certificate`, `list_certificates`, and `resources/read`.
+- Saving general settings preserves the configured MCP TLS certificate and key paths.
+- Editing a Linux SSH target's host, port, or username keeps newly entered key, passphrase, and fingerprint values, and does not inherit the previous stored secrets.
+- Windows ACL restriction uses the universal SIDs `*S-1-5-18` and `*S-1-5-32-544`.
+- The unused Linux SSH "Skip host key verification" option was removed. Deployment requires a pinned fingerprint or `known_hosts` entry.
+- MCP `request_certificate` requires the `deploy` scope whenever `post_processing` is supplied. Omitting `post_processing` leaves the saved configuration unchanged.
+- Cookie-authenticated state-changing API requests require a matching `Origin` or `Referer` for the Cryptyd listener.
+
 ## [0.8.0] - 2026-12-25
 
 **v0.8 is a first-pass security audit remediation release.**

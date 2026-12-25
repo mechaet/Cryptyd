@@ -79,11 +79,14 @@ func Export(dir string, chainPEM, keyPEM []byte, pfxPassword string) (*Artifacts
 	if err := os.WriteFile(art.PFXPath, pfx, 0o600); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "pfx.password"), []byte(pfxPassword), 0o600); err != nil {
+	passwordPath := filepath.Join(dir, "pfx.password")
+	if err := os.WriteFile(passwordPath, []byte(pfxPassword), 0o600); err != nil {
 		return nil, err
 	}
-	if err := store.RestrictACL(dir); err != nil {
-		return nil, err
+	for _, path := range []string{art.KeyPEM, art.PFXPath, passwordPath} {
+		if err := store.RestrictFileACL(path); err != nil {
+			return nil, err
+		}
 	}
 	return art, nil
 }

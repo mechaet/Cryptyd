@@ -91,6 +91,93 @@ func TestMCPScopesAndNonShrinkingSANs(t *testing.T) {
 	}
 }
 
+func TestDomainRestrictedTokenEnforcedByIDAndResources(t *testing.T) {
+	srv, st, _ := setupMCP(t)
+	allowed := &store.Certificate{ID: "allow1", Name: "allow", Hostnames: []string{"allowed.example"}, Status: "active", NotAfter: time.Now().Add(40 * 24 * time.Hour)}
+	denied := &store.Certificate{ID: "deny1", Name: "deny", Hostnames: []string{"denied.example"}, Status: "active", NotAfter: time.Now().Add(40 * 24 * time.Hour)}
+	if err := st.PutCert(allowed); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutCert(denied); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.CreateMCPToken("scoped")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetMCPTokenPolicy(tok.ID, []string{"read", "issue", "deploy", "delete"}, []string{"allowed.example"}); err != nil {
+		t.Fatal(err)
+	}
+	tok, _ = st.FindMCPTokenByName("scoped")
+	ctx := WithActor(context.Background(), Actor{ID: tok.ID, Name: tok.Name, Scopes: tok.Scopes, AllowedDomains: tok.AllowedDomains})
+
+	for _, call := range []string{
+		`{"name":"get_certificate","arguments":{"id":"deny1"}}`,
+		`{"name":"renew_certificate","arguments":{"id":"deny1"}}`,
+		`{"name":"run_post_processing","arguments":{"id":"deny1"}}`,
+		`{"name":"delete_certificate","arguments":{"id":"deny1"}}`,
+	} {
+		resp, _, _ := srv.HandleJSONContext(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":`+call+`}`))
+		if !strings.Contains(string(resp), "not allowed for the requested domains") {
+			t.Fatalf("expected domain denial for %s, got %s", call, resp)
+		}
+	}
+	if _, ok := st.GetCert("deny1"); !ok {
+		t.Fatal("denied certificate was deleted")
+	}
+
+	list, _, _ := srv.HandleJSONContext(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_certificates","arguments":{}}}`))
+	if strings.Contains(string(list), "denied.example") || !strings.Contains(string(list), "allowed.example") {
+		t.Fatalf("list_certificates was not filtered: %s", list)
+	}
+	resList, _, _ := srv.HandleJSONContext(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"cryptyd://certificates"}}`))
+	if strings.Contains(string(resList), "denied.example") || !strings.Contains(string(resList), "allowed.example") {
+		t.Fatalf("resources/read list was not filtered: %s", resList)
+	}
+	resOne, _, _ := srv.HandleJSONContext(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"resources/read","params":{"uri":"cryptyd://certificates/deny1"}}`))
+	if !strings.Contains(string(resOne), "not allowed for the requested domains") {
+		t.Fatalf("resources/read by id was not denied: %s", resOne)
+	}
+}
+
+func TestIssueOnlyTokenCannotPassPostProcessing(t *testing.T) {
+	srv, st, _ := setupMCP(t)
+	existing := &store.Certificate{
+		ID: "keep1", Name: "keep.example", Hostnames: []string{"keep.example"},
+		Status: "active", NotAfter: time.Now().Add(40 * 24 * time.Hour),
+		PostProcessing: store.PostProcessing{IIS: store.IISWorkflow{Enabled: true, Sites: []string{"Default Web Site"}}},
+	}
+	if err := st.PutCert(existing); err != nil {
+		t.Fatal(err)
+	}
+	tok, err := st.CreateMCPToken("issuer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SetMCPTokenPolicy(tok.ID, []string{"read", "issue"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	tok, _ = st.FindMCPTokenByName("issuer")
+	ctx := WithActor(context.Background(), Actor{ID: tok.ID, Name: tok.Name, Scopes: tok.Scopes})
+	resp, _, _ := srv.HandleJSONContext(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_certificate","arguments":{"domains":["keep.example"],"post_processing":{"iis":{"enabled":false}}}}}`))
+	if !strings.Contains(string(resp), "not authorized for scope deploy") {
+		t.Fatalf("expected deploy scope denial, got %s", resp)
+	}
+	got, _ := st.GetCert("keep1")
+	if !got.PostProcessing.IIS.Enabled || len(got.PostProcessing.IIS.Sites) != 1 {
+		t.Fatalf("post-processing changed: %+v", got.PostProcessing.IIS)
+	}
+
+	resp, _, _ = srv.HandleJSONContext(ctx, []byte(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"request_certificate","arguments":{"domains":["keep.example"]}}}`))
+	if strings.Contains(string(resp), "not authorized") {
+		t.Fatalf("omit post_processing should succeed: %s", resp)
+	}
+	got, _ = st.GetCert("keep1")
+	if !got.PostProcessing.IIS.Enabled || got.PostProcessing.IIS.Sites[0] != "Default Web Site" {
+		t.Fatalf("omitted post_processing did not preserve config: %+v", got.PostProcessing.IIS)
+	}
+}
+
 func TestExistingCertDirectoryNotOverwritten(t *testing.T) {
 	srv, st, _ := setupMCP(t)
 	existing := &store.Certificate{

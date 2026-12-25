@@ -120,6 +120,11 @@ func (s *Server) authorizeTool(ctx context.Context, name string, args json.RawMe
 	if actor.Name != "" && !actor.HasScope(need) {
 		return fmt.Errorf("token %s is not authorized for scope %s", actor.Name, need)
 	}
+	if name == "request_certificate" && hasPostProcessingArg(args) {
+		if actor.Name != "" && !actor.HasScope("deploy") {
+			return fmt.Errorf("token %s is not authorized for scope deploy", actor.Name)
+		}
+	}
 	if len(actor.AllowedDomains) == 0 {
 		return nil
 	}
@@ -128,7 +133,38 @@ func (s *Server) authorizeTool(ctx context.Context, name string, args json.RawMe
 	if len(domains) > 0 && !tok.AllowsDomains(domains) {
 		return fmt.Errorf("token %s is not allowed for the requested domains", actor.Name)
 	}
+	switch name {
+	case "get_certificate", "renew_certificate", "run_post_processing", "delete_certificate":
+		cert, _, err := s.lookup(args)
+		if err != nil {
+			return nil
+		}
+		if !tok.AllowsDomains(cert.Hostnames) {
+			return fmt.Errorf("token %s is not allowed for the requested domains", actor.Name)
+		}
+	case "request_certificate":
+		if existing := findCoveringCert(s.Store.ListCerts(), domains, ""); existing != nil && !tok.AllowsDomains(existing.Hostnames) {
+			return fmt.Errorf("token %s is not allowed for the requested domains", actor.Name)
+		}
+	}
 	return nil
+}
+
+func hasPostProcessingArg(args json.RawMessage) bool {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(args, &raw); err != nil {
+		return false
+	}
+	v, ok := raw["post_processing"]
+	return ok && len(v) > 0 && string(v) != "null"
+}
+
+func (s *Server) certAllowed(ctx context.Context, cert *store.Certificate) bool {
+	actor := ActorFrom(ctx)
+	if len(actor.AllowedDomains) == 0 || cert == nil {
+		return true
+	}
+	return store.MCPToken{AllowedDomains: actor.AllowedDomains}.AllowsDomains(cert.Hostnames)
 }
 
 func domainsFromArgs(args json.RawMessage) []string {
@@ -151,7 +187,7 @@ func (s *Server) dispatchTool(ctx context.Context, name string, args json.RawMes
 	switch name {
 	case "list_certificates":
 		s.audit(ctx, "", "list_certificates")
-		return s.toolListCertificates()
+		return s.toolListCertificates(ctx)
 	case "get_certificate":
 		s.audit(ctx, "", "get_certificate")
 		return s.toolGetCertificate(args)
@@ -190,10 +226,13 @@ func toolError(msg string) map[string]any {
 	}
 }
 
-func (s *Server) toolListCertificates() (any, error) {
+func (s *Server) toolListCertificates(ctx context.Context) (any, error) {
 	certs := s.Store.ListCerts()
 	out := make([]map[string]any, 0, len(certs))
 	for _, cert := range certs {
+		if !s.certAllowed(ctx, cert) {
+			continue
+		}
 		out = append(out, listItem(cert))
 	}
 	return map[string]any{"certificates": out}, nil
@@ -621,12 +660,15 @@ func (s *Server) validateMCPIISSites(sites []string) error {
 	return nil
 }
 
-func (s *Server) listResources() map[string]any {
+func (s *Server) listResources(ctx context.Context) map[string]any {
 	resources := []map[string]any{
 		{"uri": "cryptyd://status", "name": "Cryptyd status", "mimeType": "application/json", "description": "Service health and MCP status"},
 		{"uri": "cryptyd://certificates", "name": "Managed certificates", "mimeType": "application/json", "description": "List of managed certificates"},
 	}
 	for _, cert := range s.Store.ListCerts() {
+		if !s.certAllowed(ctx, cert) {
+			continue
+		}
 		resources = append(resources, map[string]any{
 			"uri":         "cryptyd://certificates/" + cert.ID,
 			"name":        cert.Name,
@@ -638,6 +680,11 @@ func (s *Server) listResources() map[string]any {
 }
 
 func (s *Server) readResource(ctx context.Context, params json.RawMessage) (any, *rpcError) {
+	actor := ActorFrom(ctx)
+	if actor.Name != "" && !actor.HasScope("read") {
+		s.audit(ctx, "", "resources/read denied: token %s is not authorized for scope read", actor.Name)
+		return nil, &rpcError{Code: -32001, Message: "token " + actor.Name + " is not authorized for scope read"}
+	}
 	s.audit(ctx, "", "resources/read")
 	var p struct {
 		URI string `json:"uri"`
@@ -650,13 +697,17 @@ func (s *Server) readResource(ctx context.Context, params json.RawMessage) (any,
 	case p.URI == "cryptyd://status":
 		payload = s.serviceStatus()
 	case p.URI == "cryptyd://certificates":
-		list, _ := s.toolListCertificates()
+		list, _ := s.toolListCertificates(ctx)
 		payload = list
 	case strings.HasPrefix(p.URI, "cryptyd://certificates/"):
 		id := strings.TrimPrefix(p.URI, "cryptyd://certificates/")
 		cert, ok := s.Store.GetCert(id)
 		if !ok {
 			return nil, &rpcError{Code: -32602, Message: "certificate not found"}
+		}
+		if !s.certAllowed(ctx, cert) {
+			s.audit(ctx, cert.ID, "resources/read denied: token %s is not allowed for the requested domains", actor.Name)
+			return nil, &rpcError{Code: -32001, Message: "token " + actor.Name + " is not allowed for the requested domains"}
 		}
 		del, _ := s.deliverCert(cert, cert.Status, true, false)
 		del.PrivateKeyPEM = ""

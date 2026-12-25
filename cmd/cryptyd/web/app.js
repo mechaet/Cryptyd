@@ -56,7 +56,6 @@ function defaultLinuxTarget() {
     passphrase: "",
     knownHostsPath: "",
     hostFingerprint: "",
-    insecureSkipHostKey: false,
     webServer: "apache2",
     certPath: "/etc/ssl/certs/example-fullchain.pem",
     keyPath: "/etc/ssl/private/example-privkey.pem",
@@ -407,7 +406,6 @@ function renderLinuxTargets() {
         <label>known_hosts path <input data-linux="knownHostsPath" value="${escapeHtml(t.knownHostsPath || "")}" placeholder="Optional" /></label>
         <label>Host key fingerprint <input data-linux="hostFingerprint" value="${escapeHtml(t.hostFingerprint || "")}" placeholder="SHA256:… pin after Test SSH connection" /></label>
       </div>
-      <label class="check"><input data-linux="insecureSkipHostKey" type="checkbox" ${t.insecureSkipHostKey ? "checked" : ""} /> Skip host key verification (lab/internal use only)</label>
       <label>Certificate / fullchain path <input data-linux="certPath" value="${escapeHtml(t.certPath || "")}" /></label>
       <label>Private key path on server <input data-linux="keyPath" value="${escapeHtml(t.keyPath || "")}" /></label>
       <label>Optional chain file path <input data-linux="chainPath" value="${escapeHtml(t.chainPath || "")}" placeholder="/etc/ssl/certs/example-chain.pem" /></label>
@@ -432,7 +430,7 @@ function collectLinuxTargets() {
       passphrase: val("passphrase").value,
       knownHostsPath: val("knownHostsPath").value.trim(),
       hostFingerprint: val("hostFingerprint").value.trim(),
-      insecureSkipHostKey: val("insecureSkipHostKey").checked,
+      insecureSkipHostKey: false,
       certPath: val("certPath").value.trim(),
       keyPath: val("keyPath").value.trim(),
       chainPath: val("chainPath").value.trim(),
