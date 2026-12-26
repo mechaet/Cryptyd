@@ -78,14 +78,22 @@ func Install() error {
 	defer m.Disconnect()
 	s, err := m.OpenService(ServiceName)
 	if err == nil {
-		s.Close()
-		return fmt.Errorf("service already installed")
+		defer s.Close()
+		cfg, cfgErr := s.Config()
+		if cfgErr != nil {
+			return cfgErr
+		}
+		cfg.BinaryPathName = ServiceBinaryPath(path)
+		cfg.DisplayName = DisplayName
+		cfg.Description = "Let's Encrypt ACME v2 client with HTTP-01 and Cloudflare DNS-01"
+		cfg.StartType = mgr.StartAutomatic
+		return s.UpdateConfig(cfg)
 	}
 	s, err = m.CreateService(ServiceName, path, mgr.Config{
 		DisplayName: DisplayName,
 		Description: "Let's Encrypt ACME v2 client with HTTP-01 and Cloudflare DNS-01",
 		StartType:   mgr.StartAutomatic,
-	}, "run")
+	}, ServiceCommand)
 	if err != nil {
 		return err
 	}

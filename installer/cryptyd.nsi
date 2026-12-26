@@ -1,5 +1,5 @@
 !define APPNAME "Cryptyd"
-!define VERSION "0.8.2"
+!define VERSION "0.8.3"
 !define PUBLISHER "Cryptyd"
 !define EXENAME "cryptyd.exe"
 !define GUIEXE "cryptyd-gui.exe"
@@ -19,6 +19,7 @@ UninstPage uninstConfirm
 UninstPage instfiles
 
 Section "Install"
+  nsExec::ExecToLog '"$INSTDIR\${EXENAME}" stop'
   SetOutPath "$INSTDIR"
   File "..\dist\windows\cryptyd.exe"
   File "..\dist\windows\cryptyd-gui.exe"

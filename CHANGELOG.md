@@ -2,6 +2,15 @@
 
 All notable changes to Cryptyd are documented in this file.
 
+## [0.8.3] - 2026-12-26
+
+**v0.8.3 fixes silent Windows service and GUI startup failures.**
+
+- The Windows service is registered with the `service` argument so it connects to the Service Control Manager.
+- `cryptyd run` now hands off to the service dispatcher when started by the SCM, so machines previously registered with `run` recover after upgrade.
+- The installer stops, re-registers, and starts the service on upgrade.
+- `cryptyd-gui.exe` requests Administrator elevation and shows a Windows error dialog if startup fails.
+
 ## [0.8.2] - 2026-12-25
 
 **v0.8.2 is a follow-up security hardening release.**

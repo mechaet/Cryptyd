@@ -20,21 +20,33 @@ func openGUI() error {
 	}
 	if err := waitForAPI(cfgPort); err != nil {
 		// Try to start the service if the GUI is launched first.
-		_ = exec.Command(selfPath(), "start").Start()
-		_ = waitForAPI(cfgPort)
+		if startErr := exec.Command(selfPath(), "start").Start(); startErr != nil {
+			return fmt.Errorf("cannot start Cryptyd service: %w", startErr)
+		}
+		if waitErr := waitForAPI(cfgPort); waitErr != nil {
+			return fmt.Errorf("cannot reach Cryptyd service: %w", waitErr)
+		}
 	}
 	openURL, err := guiLaunchURL()
 	if err != nil {
-		return err
+		return fmt.Errorf("cannot open Cryptyd GUI: %w", err)
 	}
 	edge := findEdge()
 	if edge != "" {
 		profile := filepath.Join(config.DataDir(), "gui-profile")
-		_ = os.MkdirAll(profile, 0o700)
+		if err := os.MkdirAll(profile, 0o700); err != nil {
+			return fmt.Errorf("cannot create GUI profile: %w", err)
+		}
 		cmd := exec.Command(edge, "--app="+openURL, "--user-data-dir="+profile, "--window-size=1280,840")
-		return cmd.Start()
+		if err := cmd.Start(); err != nil {
+			return fmt.Errorf("cannot launch Edge: %w", err)
+		}
+		return nil
 	}
-	return exec.Command("rundll32", "url.dll,FileProtocolHandler", openURL).Start()
+	if err := exec.Command("rundll32", "url.dll,FileProtocolHandler", openURL).Start(); err != nil {
+		return fmt.Errorf("cannot launch browser: %w", err)
+	}
+	return nil
 }
 
 func waitForAPI(port int) error {
