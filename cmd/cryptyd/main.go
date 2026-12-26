@@ -27,7 +27,7 @@ func main() {
 	if len(os.Args) < 2 {
 		if isGUIBinary() {
 			if err := launchGUI(); err != nil {
-				fmt.Fprintln(os.Stderr, err)
+				reportFatal(err)
 				os.Exit(1)
 			}
 			return
@@ -38,7 +38,7 @@ func main() {
 	cmd := os.Args[1]
 	switch cmd {
 	case "run", "serve":
-		if err := runForeground(); err != nil {
+		if err := runRequested(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -64,7 +64,7 @@ func main() {
 		fmt.Printf("service=%s installed=%v running=%v state=%v\n", st["name"], st["installed"], st["running"], st["state"])
 	case "gui":
 		if err := launchGUI(); err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			reportFatal(err)
 			os.Exit(1)
 		}
 	case "mcp":
@@ -158,6 +158,17 @@ func resolveMCPStdioToken(st *store.Store, args []string) (string, error) {
 	return "", fmt.Errorf("no enabled MCP token is configured")
 }
 
+func runRequested() error {
+	if useServiceDispatcher("run", winsvc.IsService()) || useServiceDispatcher("serve", winsvc.IsService()) {
+		return runService()
+	}
+	return runForeground()
+}
+
+func useServiceDispatcher(cmd string, underSCM bool) bool {
+	return underSCM && (cmd == "run" || cmd == "serve" || cmd == "service")
+}
+
 func runService() error {
 	if winsvc.IsService() {
 		return winsvc.Run(func(stop <-chan struct{}) error {
@@ -165,6 +176,21 @@ func runService() error {
 		})
 	}
 	return runForeground()
+}
+
+func reportFatal(err error) {
+	if err == nil {
+		return
+	}
+	fmt.Fprintln(os.Stderr, err)
+	showFatalDialog(fatalDialogMessage(err))
+}
+
+func fatalDialogMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	return "Cryptyd could not start:\n\n" + err.Error()
 }
 
 func runForeground() error {
