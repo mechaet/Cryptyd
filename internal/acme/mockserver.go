@@ -45,6 +45,7 @@ type MockServer struct {
 	serial        int64
 	injectBadOnce atomic.Bool
 	HTTP01Port    int
+	HTTP01Delay   time.Duration
 	DNS           DNSLookup
 	AutoValidate  bool
 	OrdersCreated int
@@ -475,6 +476,9 @@ func (m *MockServer) validateChallenge(acc *mockAccount, ch *mockChallenge) erro
 	}
 	switch ch.Type {
 	case "http-01":
+		if m.HTTP01Delay > 0 {
+			time.Sleep(m.HTTP01Delay)
+		}
 		port := m.HTTP01Port
 		if port == 0 {
 			port = 80

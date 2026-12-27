@@ -84,7 +84,7 @@ Data is stored in `%ProgramData%\Cryptyd`. The management API listens only on `1
 
 ## Challenge notes
 
-- HTTP-01 must be reachable on port 80 from the public Internet. The built-in listener defaults to `0.0.0.0:80`. If IIS already owns port 80, use webroot mode or forward `/.well-known/acme-challenge/` to the configured listener port.
+- HTTP-01 must be reachable on port 80 from the public Internet. The built-in listener defaults to `0.0.0.0:80` and runs only while Cryptyd is actively requesting or renewing a standalone HTTP-01 certificate. If IIS already owns port 80, use webroot mode or forward `/.well-known/acme-challenge/` to the configured listener port.
 - DNS-01 creates `_acme-challenge.<name>` TXT records with TTL 60, waits for propagation, then deletes the records even if validation fails.
 - Let's Encrypt staging is the correct environment for testing. Staging certificates are not publicly trusted.
 

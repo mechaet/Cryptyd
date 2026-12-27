@@ -100,7 +100,7 @@
             <h2>HTTP-01 listener</h2>
             <label>Bind address <input id="set-http-bind" /></label>
             <label>Port <input id="set-http-port" type="number" /></label>
-            <p class="muted small">Default :80. Use another port when IIS or a reverse proxy forwards <code>/.well-known/acme-challenge/</code>.</p>
+            <p class="muted small">Default :80. Cryptyd binds this listener only while a standalone HTTP-01 certificate request is in progress. Use another port when IIS or a reverse proxy forwards <code>/.well-known/acme-challenge/</code>.</p>
           </div>
           <div class="card mcp-card">
             <h2>MCP Server</h2>
