@@ -17,10 +17,13 @@ type Presenter struct {
 	Bind string
 	Port int
 
+	life     sync.Mutex
 	mu       sync.Mutex
 	tokens   map[string]string
 	server   *http.Server
 	listener net.Listener
+	refs     int
+	starts   int
 }
 
 func New(bind string, port int) *Presenter {
@@ -40,14 +43,64 @@ func ValidToken(token string) bool {
 	return tokenRE.MatchString(token)
 }
 
+// Acquire records that a certificate request currently needs the built-in
+// HTTP-01 listener and starts it if it is not already running. Every successful
+// Acquire must be paired with Release.
+func (p *Presenter) Acquire() error {
+	p.life.Lock()
+	defer p.life.Unlock()
+
+	p.mu.Lock()
+	p.refs++
+	already := p.server != nil
+	p.mu.Unlock()
+	if already {
+		return nil
+	}
+	if err := p.listen(); err != nil {
+		p.mu.Lock()
+		if p.refs > 0 {
+			p.refs--
+		}
+		p.mu.Unlock()
+		return err
+	}
+	return nil
+}
+
+// Release drops one acquisition hold and stops the listener when no remaining
+// certificate request needs it.
+func (p *Presenter) Release() error {
+	p.life.Lock()
+	defer p.life.Unlock()
+
+	p.mu.Lock()
+	if p.refs > 0 {
+		p.refs--
+	}
+	if p.refs > 0 || p.server == nil {
+		p.mu.Unlock()
+		return nil
+	}
+	srv := p.server
+	p.server = nil
+	p.listener = nil
+	p.tokens = map[string]string{}
+	p.mu.Unlock()
+	return shutdownServer(srv)
+}
+
 func (p *Presenter) Present(token, keyAuth string) error {
 	if !ValidToken(token) {
 		return fmt.Errorf("invalid ACME token")
 	}
 	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.server == nil {
+		return fmt.Errorf("http-01 listener is not running")
+	}
 	p.tokens[token] = keyAuth
-	p.mu.Unlock()
-	return p.ensureServer()
+	return nil
 }
 
 func (p *Presenter) Cleanup(token string) {
@@ -86,32 +139,40 @@ func (p *Presenter) serveChallenge(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *Presenter) ensureServer() error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.server != nil {
-		return nil
-	}
+func (p *Presenter) listen() error {
 	addr := net.JoinHostPort(p.Bind, fmt.Sprintf("%d", p.Port))
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("http-01 listen %s: %w", addr, err)
 	}
-	p.listener = ln
-	p.server = &http.Server{
+	srv := &http.Server{
 		Handler:           p.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	go func() { _ = p.server.Serve(ln) }()
+	p.mu.Lock()
+	p.listener = ln
+	p.server = srv
+	p.starts++
+	p.mu.Unlock()
+	go func() { _ = srv.Serve(ln) }()
 	return nil
 }
 
 func (p *Presenter) Close() error {
+	p.life.Lock()
+	defer p.life.Unlock()
+
 	p.mu.Lock()
+	p.refs = 0
 	srv := p.server
 	p.server = nil
 	p.listener = nil
+	p.tokens = map[string]string{}
 	p.mu.Unlock()
+	return shutdownServer(srv)
+}
+
+func shutdownServer(srv *http.Server) error {
 	if srv == nil {
 		return nil
 	}
@@ -127,4 +188,22 @@ func (p *Presenter) Addr() string {
 		return ""
 	}
 	return p.listener.Addr().String()
+}
+
+func (p *Presenter) Running() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.server != nil
+}
+
+func (p *Presenter) Starts() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.starts
+}
+
+func (p *Presenter) Holds() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.refs
 }

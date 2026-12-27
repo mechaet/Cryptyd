@@ -79,6 +79,7 @@ ARI renewals are exempt from Let's Encrypt rate limits when the `replaces` value
 - Built-in listener serves `GET /.well-known/acme-challenge/<token>` with body `<token>.<jwkThumbprint>` and `Content-Type: text/plain`.
 - Tokens are restricted to base64url characters; path traversal and slash characters are rejected.
 - Default bind is `:80`. Bind address and port are configurable for IIS / reverse-proxy deployments. Let's Encrypt HTTP-01 validation itself still occurs on port 80, possibly after redirects to ports 80 or 443.
+- The built-in listener starts only for standalone HTTP-01 while a certificate is being requested or renewed, and it shuts down as soon as that request finishes. DNS-01 and webroot validation leave the listener stopped. Concurrent standalone requests share the listener until the last one completes.
 - Optional webroot mode writes `<webroot>/.well-known/acme-challenge/<token>` and deletes the file after validation.
 - Concurrent tokens for multiple hostnames are stored in a shared in-memory map.
 

@@ -233,15 +233,26 @@ func (e *Engine) issueOnce(ctx context.Context, cert *store.Certificate, cfg con
 		}()
 	}
 
-	httpPresented := []string{}
+	standaloneTokens := []string{}
+	webrootTokens := []string{}
 	webroots := []*http01.Webroot{}
+	standaloneHTTP := false
 	defer func() {
-		for _, tok := range httpPresented {
-			e.HTTP01.Cleanup(tok)
+		for _, tok := range standaloneTokens {
+			if e.HTTP01 != nil {
+				e.HTTP01.Cleanup(tok)
+			}
 		}
 		for _, wr := range webroots {
-			for _, tok := range httpPresented {
+			for _, tok := range webrootTokens {
 				wr.Cleanup(tok)
+			}
+		}
+		if standaloneHTTP && e.HTTP01 != nil {
+			if err := e.HTTP01.Release(); err != nil {
+				e.logActor(ctx, cert.ID, "warn", "failed to stop HTTP-01 listener: %v", err)
+			} else if !e.HTTP01.Running() {
+				e.logActor(ctx, cert.ID, "info", "HTTP-01 listener stopped")
 			}
 		}
 	}()
@@ -278,14 +289,25 @@ func (e *Engine) issueOnce(ctx context.Context, cert *store.Certificate, cfg con
 					return err
 				}
 				webroots = append(webroots, wr)
+				webrootTokens = append(webrootTokens, chal.Token)
 			} else {
-				e.HTTP01.Bind = cfg.HTTPBind
-				e.HTTP01.Port = cfg.HTTPPort
+				if e.HTTP01 == nil {
+					return fmt.Errorf("http-01 listener is not configured")
+				}
+				if !standaloneHTTP {
+					e.HTTP01.Bind = cfg.HTTPBind
+					e.HTTP01.Port = cfg.HTTPPort
+					if err := e.HTTP01.Acquire(); err != nil {
+						return err
+					}
+					standaloneHTTP = true
+					e.logActor(ctx, cert.ID, "info", "HTTP-01 listener started on %s", e.HTTP01.Addr())
+				}
 				if err := e.HTTP01.Present(chal.Token, keyAuth); err != nil {
 					return err
 				}
+				standaloneTokens = append(standaloneTokens, chal.Token)
 			}
-			httpPresented = append(httpPresented, chal.Token)
 		case "dns-01":
 			value := certcrypto.DNS01Value(keyAuth)
 			if err := cf.Present(ctx, fqdn, value); err != nil {

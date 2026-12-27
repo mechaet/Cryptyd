@@ -2,6 +2,15 @@
 
 All notable changes to Cryptyd are documented in this file.
 
+## [0.8.4] - 2026-12-27
+
+**v0.8.4 starts the built-in HTTP-01 listener only while a standalone certificate request is in progress.**
+
+- The HTTP-01 listener is not started at service or application startup and does not remain bound while Cryptyd is idle.
+- DNS-01 and HTTP-01 webroot requests leave the built-in listener stopped.
+- Standalone HTTP-01 issuance starts the listener for the active request and shuts it down when that request succeeds, fails, errors, or is cancelled.
+- Concurrent standalone HTTP-01 requests share one listener; it stays up until the last request finishes.
+
 ## [0.8.3] - 2026-12-26
 
 **v0.8.3 fixes silent Windows service and GUI startup failures.**
